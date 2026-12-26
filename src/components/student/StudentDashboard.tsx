@@ -8,6 +8,7 @@ import {
   FileText,
   Download,
   Image as ImageIcon,
+  Lock,
   Radio,
   UserX,
   Video,
@@ -20,6 +21,7 @@ import {
   formatWeeklySlots,
 } from '../../utils/formatters';
 import { downloadDataUrl, formatFileSize } from '../../utils/fileHelpers';
+import { getLiveAccess } from '../../lib/studentProfile';
 
 interface StudentDashboardProps {
   state: PortalState;
@@ -28,6 +30,9 @@ interface StudentDashboardProps {
   onSelectCourseForSchedule: (courseId: string) => void;
   onLogActivity: (studentId: string, action: string, details?: string) => void;
   onSwitchToTeacher: () => void;
+  onJoinLive: (detail?: string) => void;
+  onRequestTrial: (courseTitle?: string) => void;
+  onRequestPaidAccess: () => void;
 }
 
 const ACCENT_STYLES: Record<
@@ -61,8 +66,16 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   onSelectCourseForSchedule,
   onLogActivity,
   onSwitchToTeacher,
+  onJoinLive,
+  onRequestTrial,
+  onRequestPaidAccess,
 }) => {
   const [materialFilter, setMaterialFilter] = useState<'all' | MaterialType>('all');
+  const liveAccess = useMemo(
+    () => getLiveAccess({ plan: activeStudent?.plan, trialStatus: activeStudent?.trialStatus }),
+    [activeStudent?.plan, activeStudent?.trialStatus],
+  );
+  const canJoinLive = liveAccess.canJoin;
 
   // Strict filtering by enrolled courses
   const enrolledCourseIds = activeStudent?.enrolledCourseIds ?? [];
@@ -163,7 +176,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   }, [enrolledCourses]);
 
   const meetingUrl = state.meetingUrl || state.liveHero?.meetingUrl || '';
-  const hasMeetingLink = Boolean(meetingUrl && meetingUrl.trim().length > 0);
+  const hasMeetingLink = canJoinLive && Boolean(meetingUrl && meetingUrl.trim().length > 0);
   const firstName = activeStudent.name.split(' ')[0];
 
   return (
@@ -270,39 +283,74 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             </div>
 
             <div className="flex shrink-0 flex-col items-start gap-2 lg:items-end">
-              {hasMeetingLink ? (
-                <a
-                  href={meetingUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={() =>
-                    onLogActivity(
-                      activeStudent.id,
-                      'Clicked Join Live Class',
-                      `${calculatedNext.course.title} · ${calculatedNext.course.batchName}`
-                    )
-                  }
-                  className="inline-flex items-center gap-2.5 rounded-full bg-indigo-600 px-6 py-3.5 text-sm font-semibold text-white transition-all duration-150 hover:bg-indigo-500 active:scale-[0.99] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 shadow-md"
-                >
-                  <Video className="h-4 w-4 text-teal-300" aria-hidden="true" />
-                  <span>Join Live Session</span>
-                  <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
-                </a>
+              {canJoinLive ? (
+                <>
+                  {hasMeetingLink ? (
+                    <button
+                      type="button"
+                      onClick={() => onJoinLive(`${calculatedNext.course.title} · ${calculatedNext.course.batchName}`)}
+                      className="inline-flex items-center gap-2.5 rounded-full bg-indigo-600 px-6 py-3.5 text-sm font-semibold text-white transition-all duration-150 hover:bg-indigo-500 active:scale-[0.99] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 shadow-md"
+                    >
+                      <Video className="h-4 w-4 text-teal-300" aria-hidden="true" />
+                      <span>Join Live Session</span>
+                      <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled
+                      className="inline-flex cursor-not-allowed items-center gap-2.5 rounded-full bg-slate-800 px-6 py-3.5 text-sm font-semibold text-slate-400 whitespace-nowrap shrink-0 border border-slate-700"
+                    >
+                      <VideoOff className="h-4 w-4" aria-hidden="true" />
+                      <span>Link not posted yet</span>
+                    </button>
+                  )}
+                  <p className="text-xs font-medium text-slate-400">
+                    {hasMeetingLink
+                      ? 'Opens permanent video classroom in a new tab'
+                      : 'Your tutor will save the classroom meeting link shortly'}
+                  </p>
+                </>
+              ) : liveAccess.needsTrialRequest ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onRequestTrial(calculatedNext.course.title)}
+                    className="inline-flex items-center gap-2.5 rounded-full bg-indigo-600 px-6 py-3.5 text-sm font-semibold text-white transition-all duration-150 hover:bg-indigo-500 active:scale-[0.99] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 shadow-md"
+                  >
+                    <Lock className="h-4 w-4 text-teal-300" aria-hidden="true" />
+                    <span>{liveAccess.joinLabel}</span>
+                    <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                  <p className="text-xs font-medium text-slate-400">
+                    Live class joining unlocks once your free trial is approved
+                  </p>
+                </>
               ) : (
-                <button
-                  type="button"
-                  disabled
-                  className="inline-flex cursor-not-allowed items-center gap-2.5 rounded-full bg-slate-800 px-6 py-3.5 text-sm font-semibold text-slate-400 whitespace-nowrap shrink-0 border border-slate-700"
-                >
-                  <VideoOff className="h-4 w-4" aria-hidden="true" />
-                  <span>Link not posted yet</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled
+                    className="inline-flex cursor-not-allowed items-center gap-2.5 rounded-full bg-slate-800 px-6 py-3.5 text-sm font-semibold text-slate-400 whitespace-nowrap shrink-0 border border-slate-700"
+                  >
+                    <Lock className="h-4 w-4" aria-hidden="true" />
+                    <span>{liveAccess.joinLabel}</span>
+                  </button>
+                  {liveAccess.state === 'trial-used' ? (
+                    <button
+                      type="button"
+                      onClick={onRequestPaidAccess}
+                      className="text-xs font-semibold text-teal-300 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                    >
+                      Request paid access
+                    </button>
+                  ) : (
+                    <p className="text-xs font-medium text-slate-400">
+                      Joining unlocks once Abdullah approves your free trial
+                    </p>
+                  )}
+                </>
               )}
-              <p className="text-xs font-medium text-slate-400">
-                {hasMeetingLink
-                  ? 'Opens permanent video classroom in a new tab'
-                  : 'Your tutor will save the classroom meeting link shortly'}
-              </p>
             </div>
           </div>
         </section>

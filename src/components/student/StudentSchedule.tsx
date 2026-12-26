@@ -9,11 +9,13 @@ import {
   Clock,
   ExternalLink,
   List,
+  Lock,
   Radio,
   Video,
   VideoOff,
 } from 'lucide-react';
 import { Course, PortalState, ScheduleSession, SessionStatus, Student } from '../../types/portal';
+import { getLiveAccess } from '../../lib/studentProfile';
 import {
   addDays,
   DAY_OPTIONS,
@@ -34,6 +36,9 @@ interface StudentScheduleProps {
   onCourseFilterChange: (courseId: string) => void;
   onLogActivity: (studentId: string, action: string, details?: string) => void;
   onSwitchToTeacher: () => void;
+  onJoinLive: (detail?: string) => void;
+  onRequestTrial: (courseTitle?: string) => void;
+  onRequestPaidAccess: () => void;
 }
 
 const STATUS_BADGE: Record<
@@ -64,6 +69,9 @@ export const StudentSchedule: React.FC<StudentScheduleProps> = ({
   onCourseFilterChange,
   onLogActivity,
   onSwitchToTeacher,
+  onJoinLive,
+  onRequestTrial,
+  onRequestPaidAccess,
 }) => {
   const [viewMode, setViewMode] = useState<'list' | 'week'>('list');
   const [statusFilter, setStatusFilter] = useState<'All' | SessionStatus>('All');
@@ -72,6 +80,12 @@ export const StudentSchedule: React.FC<StudentScheduleProps> = ({
   );
 
   const enrolledCourseIds = activeStudent?.enrolledCourseIds ?? [];
+
+  const liveAccess = useMemo(
+    () => getLiveAccess({ plan: activeStudent?.plan, trialStatus: activeStudent?.trialStatus }),
+    [activeStudent?.plan, activeStudent?.trialStatus],
+  );
+  const canJoinLive = Boolean(activeStudent) && liveAccess.canJoin;
 
   const enrolledCourses = useMemo(() => {
     return state.courses.filter((c) => enrolledCourseIds.includes(c.id));
@@ -180,6 +194,42 @@ export const StudentSchedule: React.FC<StudentScheduleProps> = ({
 
   const weekRangeLabel = `${weekDays[0].month} ${weekDays[0].dayNum} – ${weekDays[6].month} ${weekDays[6].dayNum}, ${weekAnchor.getFullYear()}`;
 
+  const renderLockedScheduleAction = () => {
+    if (liveAccess.needsTrialRequest) {
+      return (
+        <button
+          type="button"
+          onClick={() => onRequestTrial()}
+          className="inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-[#18181B] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#27272A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+        >
+          <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{liveAccess.joinLabel}</span>
+        </button>
+      );
+    }
+    return (
+      <div className="flex flex-col items-start gap-1.5 sm:items-end">
+        <button
+          type="button"
+          disabled
+          className="inline-flex shrink-0 cursor-not-allowed items-center gap-1.5 whitespace-nowrap rounded-full border border-[#E7E5E4] bg-[#F8F7F4] px-4 py-2 text-xs font-semibold text-[#71717A] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400"
+        >
+          <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{liveAccess.joinLabel}</span>
+        </button>
+        {liveAccess.state === 'trial-used' && (
+          <button
+            type="button"
+            onClick={onRequestPaidAccess}
+            className="text-[11px] font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+          >
+            Request paid access
+          </button>
+        )}
+      </div>
+    );
+  };
+
   if (!activeStudent) {
     return (
       <div className="rounded-2xl border border-[#E7E5E4] dark:border-slate-700 bg-[#FFFFFF] dark:bg-slate-900 px-6 py-14 text-center">
@@ -284,24 +334,41 @@ export const StudentSchedule: React.FC<StudentScheduleProps> = ({
               </p>
             </div>
 
-            {state.meetingUrl ? (
-              <a
-                href={state.meetingUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={() =>
-                  onLogActivity(
-                    activeStudent.id,
-                    'Joined Permanent Classroom Room',
-                    'Direct from schedule overview'
-                  )
-                }
-                className="inline-flex items-center gap-1.5 rounded-full bg-[#18181B] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#27272A] whitespace-nowrap shrink-0 self-start sm:self-auto"
+            {canJoinLive && state.meetingUrl ? (
+              <button
+                type="button"
+                onClick={() => onJoinLive('Permanent classroom room · schedule overview')}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#18181B] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#27272A] whitespace-nowrap shrink-0 self-start sm:self-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
               >
-                <Video className="h-3.5 w-3.5 text-teal-400" />
+                <Video className="h-3.5 w-3.5 text-teal-400" aria-hidden="true" />
                 <span>Join Permanent Room</span>
-                <ExternalLink className="h-3 w-3 opacity-70" />
-              </a>
+                <ExternalLink className="h-3 w-3 opacity-70" aria-hidden="true" />
+              </button>
+            ) : !canJoinLive && liveAccess.needsTrialRequest ? (
+              <button
+                type="button"
+                onClick={() => onRequestTrial()}
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-[#18181B] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#27272A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 self-start sm:self-auto"
+              >
+                <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{liveAccess.joinLabel}</span>
+              </button>
+            ) : !canJoinLive ? (
+              <div className="flex flex-col items-start gap-1 sm:items-end">
+                <span className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-full border border-[#E7E5E4] bg-[#F8F7F4] px-3.5 py-1.5 text-xs font-semibold text-[#71717A] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400">
+                  <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{liveAccess.joinLabel}</span>
+                </span>
+                {liveAccess.state === 'trial-used' && (
+                  <button
+                    type="button"
+                    onClick={onRequestPaidAccess}
+                    className="text-[11px] font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+                  >
+                    Request paid access
+                  </button>
+                )}
+              </div>
             ) : (
               <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
                 <span className="h-1.5 w-1.5 rounded-full bg-slate-400" />
@@ -468,40 +535,26 @@ export const StudentSchedule: React.FC<StudentScheduleProps> = ({
 
                   {/* Join Action */}
                   <div className="flex shrink-0 items-center pl-[72px] sm:pl-0">
-                    {session.status === 'Completed' ? (
+                    {!canJoinLive ? (
+                      renderLockedScheduleAction()
+                    ) : session.status === 'Completed' ? (
                       hasLink ? (
-                        <a
-                          href={effectiveMeetingUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() =>
-                            onLogActivity(
-                              activeStudent.id,
-                              'Opened Completed Session Link',
-                              session.topic
-                            )
-                          }
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#E7E5E4] dark:border-slate-700 bg-[#FFFFFF] dark:bg-slate-900 px-4 py-2 text-xs font-semibold text-[#52525B] dark:text-slate-300 transition-colors hover:border-[#18181B] hover:text-[#18181B] dark:text-slate-100 whitespace-nowrap shrink-0"
+                        <button
+                          type="button"
+                          onClick={() => onJoinLive(session.topic)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#E7E5E4] dark:border-slate-700 bg-[#FFFFFF] dark:bg-slate-900 px-4 py-2 text-xs font-semibold text-[#52525B] dark:text-slate-300 transition-colors hover:border-[#18181B] hover:text-[#18181B] dark:text-slate-100 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                         >
                           <span>Room Link</span>
                           <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-                        </a>
+                        </button>
                       ) : (
                         <span className="text-xs font-medium text-[#71717A] dark:text-slate-400">Session ended</span>
                       )
                     ) : hasLink ? (
-                      <a
-                        href={effectiveMeetingUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={() =>
-                          onLogActivity(
-                            activeStudent.id,
-                            'Clicked Join Live Class',
-                            session.topic
-                          )
-                        }
-                        className={`inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      <button
+                        type="button"
+                        onClick={() => onJoinLive(session.topic)}
+                        className={`inline-flex items-center gap-2 rounded-full px-4 py-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                           session.status === 'Live'
                             ? 'bg-indigo-600 text-white hover:bg-indigo-700 dark:bg-indigo-500 dark:hover:bg-indigo-400'
                             : 'bg-[#18181B] text-white hover:bg-[#27272A]'
@@ -510,7 +563,7 @@ export const StudentSchedule: React.FC<StudentScheduleProps> = ({
                         <Video className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>Join Meeting</span>
                         <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-                      </a>
+                      </button>
                     ) : (
                       <button
                         type="button"
@@ -619,23 +672,34 @@ export const StudentSchedule: React.FC<StudentScheduleProps> = ({
                             <p className="text-[11px] text-[#71717A] dark:text-slate-400 truncate">
                               {course?.code ?? 'Class'}
                             </p>
-                            {hasLink && sess.status !== 'Completed' ? (
-                              <a
-                                href={effectiveMeetingUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                onClick={() =>
-                                  onLogActivity(
-                                    activeStudent.id,
-                                    'Clicked Join Live Class',
-                                    sess.topic
-                                  )
-                                }
-                                className="mt-1 inline-flex w-full items-center justify-center gap-1 rounded-lg bg-[#18181B] px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-[#27272A]"
+                            {sess.status !== 'Completed' && canJoinLive && hasLink ? (
+                              <button
+                                type="button"
+                                onClick={() => onJoinLive(sess.topic)}
+                                className="mt-1 inline-flex w-full items-center justify-center gap-1 rounded-lg bg-[#18181B] px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-[#27272A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                               >
                                 <span>Join</span>
                                 <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
-                              </a>
+                              </button>
+                            ) : sess.status !== 'Completed' && !canJoinLive ? (
+                              liveAccess.needsTrialRequest ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onRequestTrial()}
+                                  className="mt-1 inline-flex w-full items-center justify-center gap-1 rounded-lg bg-[#18181B] px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-[#27272A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                                >
+                                  <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                  <span>Request trial</span>
+                                </button>
+                              ) : (
+                                <span
+                                  title={liveAccess.joinLabel}
+                                  className="mt-1 inline-flex w-full cursor-not-allowed items-center justify-center gap-1 rounded-lg border border-[#E7E5E4] dark:border-slate-700 bg-[#F8F7F4] dark:bg-slate-800 px-2 py-1.5 text-center text-[10px] font-semibold leading-tight text-[#71717A] dark:text-slate-400"
+                                >
+                                  <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                  <span>{liveAccess.joinLabel}</span>
+                                </span>
+                              )
                             ) : null}
                           </div>
                         );

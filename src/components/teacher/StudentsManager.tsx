@@ -7,12 +7,15 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  CreditCard,
   Download,
   ExternalLink,
   FileCheck,
   Plus,
+  RotateCcw,
   Search,
   ShieldAlert,
+  Star,
   Trash2,
   UserCheck,
   UserPlus,
@@ -28,12 +31,14 @@ import {
   Student,
   StudentStatus,
   StudentSubmission,
+  TrialStatus,
 } from '../../types/portal';
 import { downloadDataUrl, formatFileSize, readFileAsDataUrl } from '../../utils/fileHelpers';
 import { formatReadableDate, validateStudentEmail } from '../../utils/formatters';
 import { UploadedFileMeta } from '../../types/portal';
 import { PdfPreviewDialog } from '../PdfPreviewDialog';
 import { supabase } from '../../lib/supabase';
+import { ProfileAccessUpdate, TRIAL_STATUS_LABELS } from '../../lib/studentProfile';
 
 interface StudentsManagerProps {
   state: PortalState;
@@ -45,6 +50,7 @@ interface StudentsManagerProps {
   onUpdateStudent: (id: string, updates: Partial<Omit<Student, 'id' | 'createdAt'>>) => void;
   onDeleteStudent: (id: string) => void;
   onToggleEnrollment: (studentId: string, courseId: string) => void;
+  onUpdateStudentAccess: (studentId: string, updates: ProfileAccessUpdate) => Promise<{ success: boolean; error?: string }>;
   onGradeAssignment: (
     assignmentId: string,
     studentId: string,
@@ -55,6 +61,81 @@ interface StudentsManagerProps {
   onNotify: (msg: string, type?: 'success' | 'error') => void;
 }
 
+const TRIAL_TONES: Record<TrialStatus, string> = {
+  available: 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300',
+  pending: 'border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300',
+  approved: 'border-teal-200 bg-teal-50 text-teal-700 dark:border-teal-900/60 dark:bg-teal-950/40 dark:text-teal-300',
+  used: 'border-red-200 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300',
+};
+
+const StudentAccessChips: React.FC<{ student: Student }> = ({ student }) => (
+  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+    <span
+      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 ${
+        student.plan === 'paid'
+          ? 'border-teal-200 bg-teal-50 text-teal-700 dark:border-teal-900/60 dark:bg-teal-950/40 dark:text-teal-300'
+          : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+      }`}
+    >
+      <CreditCard className="h-3 w-3" aria-hidden="true" />
+      <span>{student.plan === 'paid' ? 'Paid plan' : 'Free plan'}</span>
+    </span>
+    <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 ${TRIAL_TONES[student.trialStatus]}`}>
+      <span>Trial: {TRIAL_STATUS_LABELS[student.trialStatus]}</span>
+    </span>
+    <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-slate-600 tabular-nums dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+      <Star className="h-3 w-3 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+      <span>{student.points} pts</span>
+    </span>
+  </div>
+);
+
+const StudentAccessActions: React.FC<{
+  student: Student;
+  busy: boolean;
+  onUpdate: (student: Student, updates: ProfileAccessUpdate) => void;
+}> = ({ student, busy, onUpdate }) => {
+  const baseClass = 'inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50';
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <button
+        type="button"
+        disabled={busy || student.trialStatus === 'approved'}
+        onClick={() => onUpdate(student, { trialStatus: 'approved' })}
+        className={`${baseClass} border-teal-200 bg-teal-50 text-teal-700 hover:bg-teal-100 dark:border-teal-900/60 dark:bg-teal-950/40 dark:text-teal-300`}
+      >
+        {busy ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> : <Check className="h-3 w-3" aria-hidden="true" />}
+        <span>Approve Trial</span>
+      </button>
+      <button
+        type="button"
+        disabled={busy || student.trialStatus === 'used'}
+        onClick={() => onUpdate(student, { trialStatus: 'used' })}
+        className={`${baseClass} border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800`}
+      >
+        <span>Mark Trial Used</span>
+      </button>
+      <button
+        type="button"
+        disabled={busy || student.trialStatus === 'available'}
+        onClick={() => onUpdate(student, { trialStatus: 'available' })}
+        className={`${baseClass} border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800`}
+      >
+        <RotateCcw className="h-3 w-3" aria-hidden="true" />
+        <span>Decline / Reset Trial</span>
+      </button>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => onUpdate(student, { plan: student.plan === 'paid' ? 'free' : 'paid' })}
+        className={`${baseClass} border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300`}
+      >
+        <span>{student.plan === 'paid' ? 'Set Free Plan' : 'Set Paid Plan'}</span>
+      </button>
+    </div>
+  );
+};
+
 export const StudentsManager: React.FC<StudentsManagerProps> = ({
   state,
   profileDebug,
@@ -64,11 +145,40 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
   onAddStudent,
   onDeleteStudent,
   onToggleEnrollment,
+  onUpdateStudentAccess,
   onGradeAssignment,
   onNotify,
 }) => {
   // Search query
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Plan / free-trial updates
+  const [accessBusyId, setAccessBusyId] = useState<string | null>(null);
+
+  const handleAccessUpdate = async (student: Student, updates: ProfileAccessUpdate) => {
+    setAccessBusyId(student.id);
+    try {
+      const result = await onUpdateStudentAccess(student.id, updates);
+      if (result?.success) {
+        const change = updates.plan
+          ? `plan set to ${updates.plan}`
+          : updates.trialStatus
+            ? `trial status set to ${updates.trialStatus}`
+            : 'access updated';
+        onNotify(`Saved ${student.name}: ${change}.`, 'success');
+      } else {
+        const message = result?.error || 'Supabase rejected the update.';
+        console.error('[Supabase] profile access update failed', { studentId: student.id, updates, error: message });
+        onNotify(`Could not update ${student.name}: ${message}`, 'error');
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error ?? 'Unexpected error');
+      console.error('[Supabase] profile access update exception', { studentId: student.id, updates, error });
+      onNotify(`Could not update ${student.name}: ${message}`, 'error');
+    } finally {
+      setAccessBusyId(null);
+    }
+  };
 
   // Manual Add Student Modal
   const [showAddModal, setShowAddModal] = useState(false);
@@ -149,6 +259,10 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
 
   const activeStudents = useMemo(() => {
     return state.students.filter((student) => student.status.trim().toLowerCase() !== 'pending');
+  }, [state.students]);
+
+  const trialRequestStudents = useMemo(() => {
+    return state.students.filter((student) => student.trialStatus === 'pending');
   }, [state.students]);
 
   const filteredActiveStudents = useMemo(() => {
@@ -248,6 +362,9 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
         gradeLevel: addGrade.trim(),
         notes: addNotes.trim(),
         enrolledCourseIds: [],
+        points: 0,
+        plan: 'free',
+        trialStatus: 'available',
       }, addPassword);
     } catch (error) {
       setAddEmailError(error instanceof Error ? error.message : 'Unable to create this account.');
@@ -442,6 +559,47 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
         )}
       </section>
 
+      {/* 1b. Free Trial Requests (trial_status === 'pending') */}
+      <section aria-label="Free Trial Requests" className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Star className="h-4 w-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+            <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+              Free Trial Requests ({trialRequestStudents.length})
+            </h3>
+          </div>
+          <span className="text-xs text-slate-500 dark:text-slate-400">
+            Students with trial_status = pending
+          </span>
+        </div>
+
+        {trialRequestStudents.length === 0 ? (
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 text-xs text-slate-500 dark:text-slate-400">
+            No free trial requests are waiting for approval.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-3.5">
+            {trialRequestStudents.map((student) => (
+              <article
+                key={student.id}
+                className="flex flex-col gap-3 rounded-2xl border border-indigo-200 dark:border-indigo-900/60 bg-white dark:bg-slate-900 p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="min-w-0 space-y-1.5">
+                  <p className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">{student.name}</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">{student.email}</p>
+                  <StudentAccessChips student={student} />
+                </div>
+                <StudentAccessActions
+                  student={student}
+                  busy={accessBusyId === student.id}
+                  onUpdate={handleAccessUpdate}
+                />
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+
       {/* 2. Active Student Directory */}
       <section aria-label="Student Directory" className="space-y-4 pt-2">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -597,6 +755,16 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
                         </span>
                       ))
                     )}
+                  </div>
+
+                  {/* Plan, free trial & points */}
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#F4F4F5] pt-3 dark:border-slate-800">
+                    <StudentAccessChips student={student} />
+                    <StudentAccessActions
+                      student={student}
+                      busy={accessBusyId === student.id}
+                      onUpdate={handleAccessUpdate}
+                    />
                   </div>
                 </article>
               );
@@ -873,6 +1041,20 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
 
             {/* Drawer Content */}
             <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-7">
+              {/* 0. Plan, Free Trial & Points */}
+              <section className="space-y-3">
+                <h4 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <CreditCard className="h-4 w-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+                  <span>Plan, Free Trial &amp; Points</span>
+                </h4>
+                <StudentAccessChips student={drawerStudent} />
+                <StudentAccessActions
+                  student={drawerStudent}
+                  busy={accessBusyId === drawerStudent.id}
+                  onUpdate={handleAccessUpdate}
+                />
+              </section>
+
               {/* 1. Enrolled Courses */}
               <section className="space-y-3">
                 <div className="flex items-center justify-between">

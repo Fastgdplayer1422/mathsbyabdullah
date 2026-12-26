@@ -1,8 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { ArrowLeft, Eye } from 'lucide-react';
 import { ToastBanner } from './components/ToastBanner';
 import { TopNav } from './components/TopNav';
 import { AuthPage } from './components/auth/AuthPage';
-import { LandingPage } from './components/landing/LandingPage';
 const PhotoToPdfScanner = lazy(() =>
   import('./components/student/PhotoToPdfScanner').then(({ PhotoToPdfScanner }) => ({ default: PhotoToPdfScanner })),
 );
@@ -11,10 +11,46 @@ import { StudentAssignments } from './components/student/StudentAssignments';
 import { StudentDashboard } from './components/student/StudentDashboard';
 import { StudentSchedule } from './components/student/StudentSchedule';
 import { TeacherAdmin } from './components/teacher/TeacherAdmin';
+import { HubNav } from './components/hub/HubNav';
+import { HubFooter } from './components/hub/HubFooter';
+import { AuthModal } from './components/hub/AuthModal';
+import { LiveClassesHub } from './components/hub/LiveClassesHub';
+import { MyProgressHub } from './components/hub/MyProgressHub';
+import { PracticeHub } from './components/practice/PracticeHub';
 import { usePortalStore } from './hooks/usePortalStore';
-import { Student, StudentStatus, StudentTab, TeacherTab, UserSession } from './types/portal';
+import { usePracticeLevels } from './hooks/usePracticeLevels';
+import { clearStoredPracticeProgress } from './hooks/useLevelProgress';
+import { PracticePreviewRole, AuthGateIntent, HubTab, Student, StudentPlan, StudentStatus, StudentTab, TeacherTab, TrialStatus, UploadedFileMeta, UserSession } from './types/portal';
+import { StrandId } from './data/practiceSyllabus';
 import { supabase } from './lib/supabase';
 import { selectWithOptionalColumns } from './lib/supabase-schema';
+import { getLiveAccess, normalizePlan, normalizeTrialStatus, WORKSHEET_COMPLETION_POINTS } from './lib/studentProfile';
+import { normalizeExternalUrl } from './utils/formatters';
+import { POINTS_PER_CORRECT, PRACTICE_ACTION, formatPracticeDetails, summarizePractice } from './utils/practiceProgress';
+
+const PREVIEW_ROLE_OPTIONS: { id: PracticePreviewRole; label: string }[] = [
+  { id: 'guest', label: 'Guest' },
+  { id: 'free', label: 'Free' },
+  { id: 'signed-in', label: 'Signed-In' },
+];
+
+const PREVIEW_ROLE_LABEL: Record<PracticePreviewRole, string> = {
+  guest: 'Guest',
+  free: 'Free student',
+  'signed-in': 'Signed-in student',
+};
+
+interface GuestTopicProgress {
+  correct: number;
+  total: number;
+  points: number;
+}
+
+interface AuthModalState {
+  mode: 'signin' | 'signup';
+  intent: AuthGateIntent;
+  trialCourse?: string;
+}
 
 export default function App() {
   const {
@@ -23,7 +59,11 @@ export default function App() {
     loadError,
     profileDebug,
     refreshPortalData,
+    refreshStudentAccess,
     logActivity,
+    awardPoints,
+    requestTrial,
+    updateStudentAccess,
     saveMeetingLink,
     registerStudent,
     approveStudent,
@@ -51,11 +91,23 @@ export default function App() {
     resetAllData,
   } = usePortalStore();
 
+  const {
+    levels: practiceLevels,
+    loading: levelsLoading,
+    sync: levelsSync,
+    saveLevel,
+    deleteLevel,
+  } = usePracticeLevels();
+
   const [session, setSession] = useState<UserSession>(null);
   const [sessionStudentFallback, setSessionStudentFallback] = useState<Student | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
 
-  const [authMode, setAuthMode] = useState<'landing' | 'student-signin' | 'student-signup' | 'teacher'>('landing');
+  const [authMode, setAuthMode] = useState<'hub' | 'student-signin' | 'student-signup' | 'teacher'>('hub');
+  const [hubTab, setHubTab] = useState<HubTab>('practice');
+  const [authModal, setAuthModal] = useState<AuthModalState | null>(null);
+  const [guestPractice, setGuestPractice] = useState<Record<string, GuestTopicProgress>>({});
+  const [practicePreview, setPracticePreview] = useState<PracticePreviewRole | null>(null);
   const [studentTab, setStudentTab] = useState<StudentTab>('dashboard');
   const [teacherTab, setTeacherTab] = useState<TeacherTab>('live-controller');
   const [scheduleCourseFilter, setScheduleCourseFilter] = useState<string>('all');
@@ -91,7 +143,7 @@ export default function App() {
 
     const { data: profile } = await selectWithOptionalColumns(
       'profiles',
-      'id,role,status,full_name,email,grade_level,notes,request_note,created_at',
+      'id,role,status,full_name,email,grade_level,notes,request_note,created_at,points,plan,trial_status',
       (projection) => supabase.from('profiles').select(projection).eq('id', userId).maybeSingle(),
     );
 
@@ -130,6 +182,9 @@ export default function App() {
       requestNote: profile.request_note,
       enrolledCourseIds: [],
       createdAt: profile.created_at || new Date().toISOString(),
+      points: Number(profile.points) || 0,
+      plan: normalizePlan(profile.plan),
+      trialStatus: normalizeTrialStatus(profile.trial_status),
     });
     setSession({ role: 'student', studentId });
   }, []);
@@ -142,6 +197,7 @@ export default function App() {
       if (error || !data.session) {
         setSession(null);
         setSessionStudentFallback(null);
+        clearStoredPracticeProgress();
         setAuthLoading(false);
         return;
       }
@@ -152,7 +208,14 @@ export default function App() {
       window.setTimeout(() => {
         if (!active) return;
         if (authSession) void loadAuthenticatedRole(authSession.user.id, authSession.user.email).finally(() => setAuthLoading(false));
-        else { setSession(null); setSessionStudentFallback(null); setAuthLoading(false); }
+        else {
+          setSession(null);
+          setSessionStudentFallback(null);
+          clearStoredPracticeProgress();
+          setGuestPractice({});
+          setPracticePreview(null);
+          setAuthLoading(false);
+        }
       }, 0);
     });
     void restore();
@@ -164,6 +227,12 @@ export default function App() {
     if (error) throw error;
     setSession(null);
     setSessionStudentFallback(null);
+    setAuthMode('hub');
+    setAuthModal(null);
+    setHubTab('practice');
+    setGuestPractice({});
+    setPracticePreview(null);
+    clearStoredPracticeProgress();
     notify('Signed out of MathsByAbdullah');
   }, [notify]);
 
@@ -189,7 +258,7 @@ export default function App() {
     const userEmail = data.user.email?.trim().toLowerCase();
     const { data: profile } = await selectWithOptionalColumns(
       'profiles',
-      'id,role,status,full_name,email,grade_level,notes,request_note,created_at',
+      'id,role,status,full_name,email,grade_level,notes,request_note,created_at,points,plan,trial_status',
       (projection) => supabase.from('profiles').select(projection).eq('id', data.user.id).maybeSingle(),
     );
 
@@ -209,7 +278,7 @@ export default function App() {
     // Expected role is student:
     if (isTeacher) {
       await supabase.auth.signOut();
-      return { error: 'This account is configured for the Teacher Admin portal. Please choose Teacher Portal sign-in.' };
+      return { error: 'This account is configured for the Teacher Admin workspace. Please use Tutor Sign In.' };
     }
 
     // If no profile row exists for that user in public.profiles:
@@ -241,6 +310,9 @@ export default function App() {
       requestNote: profile.request_note || data.user.user_metadata?.request_note,
       enrolledCourseIds: [],
       createdAt: profile.created_at || new Date().toISOString(),
+      points: Number(profile.points) || 0,
+      plan: normalizePlan(profile.plan),
+      trialStatus: normalizeTrialStatus(profile.trial_status),
     };
     setSessionStudentFallback(studentRecord);
 
@@ -273,21 +345,265 @@ export default function App() {
     return null;
   }, [session, state.students, sessionStudentFallback]);
 
+  // Pulls plan + trial_status straight from public.profiles so a teacher's change applies on the next click.
+  const syncActiveStudentAccess = useCallback(async (studentId: string) => {
+    const result = await refreshStudentAccess(studentId);
+    if (result.access) {
+      const access = result.access;
+      setSessionStudentFallback((prev) =>
+        prev && prev.id.toLowerCase() === studentId.toLowerCase()
+          ? { ...prev, plan: access.plan, trialStatus: access.trialStatus, status: access.status }
+          : prev,
+      );
+    }
+    return result;
+  }, [refreshStudentAccess]);
+
+  useEffect(() => {
+    if (session?.role !== 'student') return;
+    void syncActiveStudentAccess(session.studentId);
+  }, [session, hubTab, syncActiveStudentAccess]);
+
   // Pending approval requests counter for teacher top bar
   const pendingRequestsCount = useMemo(() => {
     return state.students.filter((student) => student.status.trim().toLowerCase() === 'pending').length;
   }, [state.students]);
+
+  const practiceSummary = useMemo(
+    () => summarizePractice(state.activityLogs, activeStudent?.id),
+    [state.activityLogs, activeStudent?.id],
+  );
+
+  const guestTotals = useMemo(() => {
+    const entries = Object.values(guestPractice);
+    return {
+      points: entries.reduce((sum, entry) => sum + entry.points, 0),
+      answers: entries.reduce((sum, entry) => sum + entry.total, 0),
+    };
+  }, [guestPractice]);
+
+  const openAuthModal = useCallback((mode: 'signin' | 'signup', intent: AuthGateIntent = 'general', trialCourse?: string) => {
+    setAuthModal({ mode, intent, trialCourse });
+  }, []);
+
+  const closeAuthModal = useCallback(() => setAuthModal(null), []);
+
+  const handleBackToHub = useCallback(() => {
+    setAuthMode('hub');
+    setAuthModal(null);
+  }, []);
+
+  const openTeacherLogin = useCallback(async () => {
+    setAuthModal(null);
+    if (session) {
+      try {
+        await supabase.auth.signOut();
+      } catch {
+        // continue to teacher sign-in even if sign-out fails
+      }
+      setSession(null);
+      setSessionStudentFallback(null);
+      setGuestPractice({});
+      clearStoredPracticeProgress();
+    }
+    setAuthMode('teacher');
+  }, [session]);
+
+  const handleHubTabChange = useCallback((tab: HubTab) => {
+    if (!session && tab === 'progress') {
+      openAuthModal('signin', 'progress');
+      return;
+    }
+    setHubTab(tab);
+  }, [session, openAuthModal]);
+
+  const handleModalStudentLogin = useCallback(async (email: string, password: string) => {
+    const intent = authModal?.intent;
+    const result = await handleStudentLogin(email, password);
+    if (!result?.error) {
+      setAuthModal(null);
+      // A visitor who clicked My Progress should land there after signing in
+      if (intent === 'progress') setHubTab('progress');
+    }
+    return result;
+  }, [authModal?.intent, handleStudentLogin]);
+
+  const handleModalStudentRegister = useCallback(async (data: {
+    name: string;
+    email: string;
+    password: string;
+    gradeLevel: string;
+    requestNote?: string;
+  }) => {
+    const result = await registerStudent(data);
+    if (result.success && !result.confirmationRequired) setAuthModal(null);
+    return result;
+  }, [registerStudent]);
+
+  // Guest practice is tallied locally, then written to the student's activity log after sign-in
+  const handleGuestAnswer = useCallback((topicId: string, correct: boolean) => {
+    setGuestPractice((prev) => {
+      const existing = prev[topicId] ?? { correct: 0, total: 0, points: 0 };
+      return {
+        ...prev,
+        [topicId]: {
+          correct: existing.correct + (correct ? 1 : 0),
+          total: existing.total + 1,
+          points: existing.points + (correct ? POINTS_PER_CORRECT : 0),
+        },
+      };
+    });
+  }, []);
+
+  const handleCompleteSet = useCallback(async (
+    topicId: string,
+    correct: number,
+    total: number,
+    meta: { title: string; strandId: StrandId },
+  ) => {
+    if (!activeStudent) return;
+    const points = correct * POINTS_PER_CORRECT;
+    logActivity(activeStudent.id, PRACTICE_ACTION, formatPracticeDetails(topicId, correct, total, points, meta));
+    if (points <= 0) {
+      notify('Practice set saved to My Progress');
+      return;
+    }
+    const newTotal = await awardPoints(activeStudent.id, points);
+    if (newTotal === null) {
+      notify(`Practice saved, but your points total could not be updated (+${points}).`, 'error');
+      return;
+    }
+    notify(`Practice saved · +${points} points · Total: ${newTotal} points`);
+  }, [activeStudent, awardPoints, logActivity, notify]);
+
+  const handleSubmitWorksheet = useCallback(async (
+    assignmentId: string,
+    studentId: string,
+    submissionUrl: string,
+    submissionNote: string,
+    attachment?: UploadedFileMeta,
+  ) => {
+    const hadPriorSubmission = state.submissions.some(
+      (submission) => submission.assignmentId.toLowerCase() === assignmentId.toLowerCase()
+        && submission.studentId.toLowerCase() === studentId.toLowerCase(),
+    );
+    const result = await submitAssignment(assignmentId, studentId, submissionUrl, submissionNote, attachment);
+    if (result?.success && !hadPriorSubmission) {
+      const newTotal = await awardPoints(studentId, WORKSHEET_COMPLETION_POINTS);
+      if (newTotal !== null) {
+        notify(`Worksheet submitted · +${WORKSHEET_COMPLETION_POINTS} points · Total: ${newTotal} points`);
+      }
+    }
+    return result;
+  }, [awardPoints, notify, state.submissions, submitAssignment]);
+
+  useEffect(() => {
+    if (session?.role !== 'student' || !activeStudent || activeStudent.status.trim().toLowerCase() !== 'approved') return;
+    const entries = Object.entries(guestPractice);
+    if (entries.length === 0) return;
+    setGuestPractice({});
+    for (const [topicId, entry] of entries) {
+      logActivity(activeStudent.id, PRACTICE_ACTION, formatPracticeDetails(topicId, entry.correct, entry.total, entry.points));
+    }
+  }, [session, activeStudent, guestPractice, logActivity]);
+
+  const handleRequestTrial = useCallback(async (courseTitle?: string, freshAccess?: { plan: StudentPlan; trialStatus: TrialStatus }) => {
+    if (!activeStudent) {
+      openAuthModal('signup', 'trial', courseTitle);
+      return;
+    }
+    const access = getLiveAccess(freshAccess ?? activeStudent);
+    if (access.state === 'paid') {
+      notify('Your paid plan already includes live classes — open the classroom link to join.');
+      return;
+    }
+    if (access.state === 'trial-pending') {
+      notify('Your free trial request is already pending approval.');
+      return;
+    }
+    if (access.state === 'trial-approved') {
+      notify('Your free trial is approved — join your next live class.');
+      return;
+    }
+    if (access.state === 'trial-used') {
+      notify('Your free trial has been used. Upgrade to a paid plan to continue.', 'error');
+      return;
+    }
+    const result = await requestTrial(activeStudent.id);
+    if (!result.success) {
+      notify(`Free trial request could not be saved: ${result.error}`, 'error');
+      return;
+    }
+    logActivity(activeStudent.id, 'Requested Free Trial', courseTitle ? `Batch: ${courseTitle}` : 'General trial request');
+    notify(courseTitle
+      ? `Free trial requested for ${courseTitle}. You will be notified once it is approved.`
+      : 'Free trial requested. You will be notified once it is approved.');
+  }, [activeStudent, logActivity, notify, openAuthModal, requestTrial]);
+
+  const handleJoinLive = useCallback(async (detail?: string) => {
+    if (!activeStudent) {
+      openAuthModal('signin', 'live');
+      return;
+    }
+    const studentId = activeStudent.id;
+    const fresh = await syncActiveStudentAccess(studentId);
+    if (!fresh.access) {
+      notify('We could not verify your live-class access right now. Please refresh and try again.', 'error');
+      return;
+    }
+    if (fresh.access.status !== 'approved') {
+      notify('Your account is not approved for live classes.', 'error');
+      return;
+    }
+    const access = getLiveAccess({ plan: fresh.access.plan, trialStatus: fresh.access.trialStatus });
+    if (!access.canJoin) {
+      if (access.needsTrialRequest) {
+        const heroCourseTitle = state.courses.find((course) => course.id === state.liveHero?.courseId)?.title;
+        void handleRequestTrial(heroCourseTitle, { plan: fresh.access.plan, trialStatus: fresh.access.trialStatus });
+      } else {
+        notify(access.detail, 'error');
+      }
+      return;
+    }
+    const url = normalizeExternalUrl(state.liveHero?.meetingUrl || state.meetingUrl || '');
+    if (!url) {
+      notify('No classroom link has been published yet.', 'error');
+      return;
+    }
+    logActivity(
+      studentId,
+      access.state === 'trial-approved' ? 'Joined Live Class (Free Trial)' : 'Joined Live Class',
+      detail || state.liveHero?.classTitle || 'Live classroom link opened',
+    );
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }, [activeStudent, handleRequestTrial, logActivity, notify, openAuthModal, state.courses, state.liveHero?.classTitle, state.liveHero?.courseId, state.liveHero?.meetingUrl, state.meetingUrl, syncActiveStudentAccess]);
+
+  const handleRequestPaidAccess = useCallback(async () => {
+    if (!activeStudent) {
+      openAuthModal('signin', 'general');
+      return;
+    }
+    const studentId = activeStudent.id;
+    const fresh = await syncActiveStudentAccess(studentId);
+    if (fresh.access?.plan === 'paid') {
+      notify('Your paid plan is already active — every live class and paid resource is unlocked.');
+      return;
+    }
+    logActivity(studentId, 'Requested Paid Access', 'Student asked to upgrade to the paid plan');
+    notify('Paid access request sent to Abdullah. Your account will be upgraded once payment is arranged.');
+  }, [activeStudent, logActivity, notify, openAuthModal, syncActiveStudentAccess]);
 
   // Log dashboard view for approved student
   useEffect(() => {
     if (
       session?.role === 'student' &&
       activeStudent?.status.trim().toLowerCase() === 'approved' &&
+      hubTab === 'progress' &&
       studentTab === 'dashboard'
     ) {
       logActivity(activeStudent.id, 'Viewed Dashboard', 'Overview page opened');
     }
-  }, [session?.role, activeStudent?.status, activeStudent?.id, studentTab, logActivity]);
+  }, [session?.role, activeStudent?.status, activeStudent?.id, hubTab, studentTab, logActivity]);
 
   const handleRefreshStudentApproval = useCallback(() => {
     if (!activeStudent) return;
@@ -317,28 +633,79 @@ export default function App() {
     );
   }
 
-  // 1. Public landing page and the selected sign-in flow
+  // 1. Logged out: the open study hub is the default landing
   if (!session) {
-    return (
-      <>
-        {authMode === 'landing' ? (
-          <LandingPage
-            courses={state.courses}
-            onOpenStudentLogin={() => setAuthMode('student-signin')}
-            onOpenStudentSignup={() => setAuthMode('student-signup')}
-            onOpenTeacherLogin={() => setAuthMode('teacher')}
-          />
-        ) : (
+    if (authMode !== 'hub') {
+      return (
+        <>
           <AuthPage
             key={authMode}
             state={state}
             initialMode={authMode}
-            onBackToLanding={() => setAuthMode('landing')}
+            onBackToLanding={handleBackToHub}
             onStudentLogin={handleStudentLogin}
             onStudentRegister={registerStudent}
             onTeacherLogin={handleTeacherLogin}
           />
+          <ToastBanner message={toastMessage} type={toastType} onDismiss={() => setToastMessage(null)} />
+        </>
+      );
+    }
+
+    return (
+      <>
+        <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100 antialiased selection:bg-indigo-500/20 transition-colors">
+          <HubNav
+            activeTab={hubTab}
+            onSelectTab={handleHubTabChange}
+            isSignedIn={false}
+            onSignIn={() => openAuthModal('signin', 'general')}
+            onSignOut={handleSignOut}
+          />
+
+          <main className="flex-1">
+            {hubTab === 'practice' && (
+              <PracticeHub
+                key="guest"
+                isSignedIn={false}
+                levels={practiceLevels}
+                levelsLoading={levelsLoading}
+                summary={null}
+                onGuestAnswer={handleGuestAnswer}
+                onCompleteSet={handleCompleteSet}
+                onSaveGuestProgress={() => openAuthModal('signup', 'save-progress')}
+                onGuestGate={() => openAuthModal('signup', 'continue')}
+              />
+            )}
+
+            {hubTab === 'live' && (
+              <LiveClassesHub
+                state={state}
+                activeStudent={null}
+                onRequestTrial={handleRequestTrial}
+                onRequestPaidAccess={handleRequestPaidAccess}
+                onJoinLive={handleJoinLive}
+              />
+            )}
+          </main>
+
+          <HubFooter onTutorSignIn={openTeacherLogin} />
+        </div>
+
+        {authModal && (
+          <AuthModal
+            key={`${authModal.mode}-${authModal.intent}`}
+            mode={authModal.mode}
+            intent={authModal.intent}
+            trialCourse={authModal.trialCourse}
+            guestPoints={guestTotals.points}
+            onClose={closeAuthModal}
+            onStudentLogin={handleModalStudentLogin}
+            onStudentRegister={handleModalStudentRegister}
+            onOpenTeacherLogin={openTeacherLogin}
+          />
         )}
+
         <ToastBanner message={toastMessage} type={toastType} onDismiss={() => setToastMessage(null)} />
       </>
     );
@@ -353,7 +720,7 @@ export default function App() {
           <AuthPage
             state={state}
             initialMode="student-signup"
-            onBackToLanding={() => setAuthMode('landing')}
+            onBackToLanding={handleBackToHub}
             onStudentLogin={handleStudentLogin}
             onStudentRegister={registerStudent}
             onTeacherLogin={handleTeacherLogin}
@@ -387,7 +754,7 @@ export default function App() {
           <AuthPage
             state={state}
             initialMode="student-signup"
-            onBackToLanding={() => setAuthMode('landing')}
+            onBackToLanding={handleBackToHub}
             onStudentLogin={handleStudentLogin}
             onStudentRegister={registerStudent}
             onTeacherLogin={handleTeacherLogin}
@@ -397,73 +764,178 @@ export default function App() {
       );
     }
 
-    // Approved student: Full Classroom Dashboard
+    // Approved student: open study hub with My Progress hosting the classroom workspace
     return (
-      <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100 transition-colors">
-        <TopNav
-          role="student"
-          studentTab={studentTab}
-          onStudentTabChange={setStudentTab}
+      <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100 antialiased selection:bg-indigo-500/20 transition-colors">
+        <HubNav
+          activeTab={hubTab}
+          onSelectTab={handleHubTabChange}
+          isSignedIn
           activeStudent={activeStudent}
+          onSignIn={() => {}}
           onSignOut={handleSignOut}
         />
 
-        <main className="mx-auto w-full max-w-[1240px] flex-1 px-4 py-8 sm:px-6 lg:py-10">
-          {studentTab === 'dashboard' && (
-            <StudentDashboard
-              state={state}
-              activeStudent={activeStudent}
-              onNavigateTab={setStudentTab}
-              onSelectCourseForSchedule={handleSelectCourseForSchedule}
-              onLogActivity={logActivity}
-              onSwitchToTeacher={() => {}}
+        <main className="flex-1">
+          {hubTab === 'practice' && (
+            <PracticeHub
+              key={activeStudent.id}
+              isSignedIn
+              studentId={activeStudent.id}
+              levels={practiceLevels}
+              levelsLoading={levelsLoading}
+              summary={practiceSummary}
+              pointsTotal={activeStudent.points}
+              onGuestAnswer={handleGuestAnswer}
+              onCompleteSet={handleCompleteSet}
+              onSaveGuestProgress={() => openAuthModal('signup', 'save-progress')}
+              onGuestGate={() => openAuthModal('signup', 'continue')}
             />
           )}
 
-          {studentTab === 'schedule' && (
-            <StudentSchedule
+          {hubTab === 'live' && (
+            <LiveClassesHub
               state={state}
               activeStudent={activeStudent}
-              selectedCourseFilter={scheduleCourseFilter}
-              onCourseFilterChange={setScheduleCourseFilter}
-              onLogActivity={logActivity}
-              onSwitchToTeacher={() => {}}
+              onRequestTrial={handleRequestTrial}
+              onRequestPaidAccess={handleRequestPaidAccess}
+              onJoinLive={handleJoinLive}
             />
           )}
 
-          {studentTab === 'photo-to-pdf' && (
-            <Suspense fallback={<div role="status" className="flex min-h-[40vh] items-center justify-center text-sm text-slate-500 dark:text-slate-400">Loading photo scanner…</div>}>
-              <PhotoToPdfScanner
-                state={state}
-                activeStudent={activeStudent}
-                onSubmitAssignment={submitAssignment}
-                onNotify={notify}
-                onNavigateTab={setStudentTab}
-              />
-            </Suspense>
-          )}
-
-          {studentTab === 'assignments' && (
-            <StudentAssignments
-              state={state}
+          {hubTab === 'progress' && (
+            <MyProgressHub
               activeStudent={activeStudent}
-              onSubmitAssignment={submitAssignment}
-              onRetractSubmission={retractSubmission}
-              onNotify={notify}
-              onSwitchToTeacher={() => {}}
-              onNavigateTab={setStudentTab}
-            />
+              summary={practiceSummary}
+              isPaid={activeStudent.plan === 'paid'}
+              studentTab={studentTab}
+              onStudentTabChange={setStudentTab}
+              onGoToPractice={() => setHubTab('practice')}
+              onUpgradePlan={() => {
+                void handleRequestPaidAccess();
+              }}
+            >
+              {studentTab === 'dashboard' && (
+                <StudentDashboard
+                  state={state}
+                  activeStudent={activeStudent}
+                  onNavigateTab={setStudentTab}
+                  onSelectCourseForSchedule={handleSelectCourseForSchedule}
+                  onLogActivity={logActivity}
+                  onSwitchToTeacher={() => {}}
+                  onJoinLive={handleJoinLive}
+                  onRequestTrial={handleRequestTrial}
+                  onRequestPaidAccess={handleRequestPaidAccess}
+                />
+              )}
+
+              {studentTab === 'schedule' && (
+                <StudentSchedule
+                  state={state}
+                  activeStudent={activeStudent}
+                  selectedCourseFilter={scheduleCourseFilter}
+                  onCourseFilterChange={setScheduleCourseFilter}
+                  onLogActivity={logActivity}
+                  onSwitchToTeacher={() => {}}
+                  onJoinLive={handleJoinLive}
+                  onRequestTrial={handleRequestTrial}
+                  onRequestPaidAccess={handleRequestPaidAccess}
+                />
+              )}
+
+              {studentTab === 'photo-to-pdf' && (
+                <Suspense fallback={<div role="status" className="flex min-h-[40vh] items-center justify-center text-sm text-slate-500 dark:text-slate-400">Loading photo scanner…</div>}>
+                  <PhotoToPdfScanner
+                    state={state}
+                    activeStudent={activeStudent}
+                    onSubmitAssignment={handleSubmitWorksheet}
+                    onNotify={notify}
+                    onNavigateTab={setStudentTab}
+                  />
+                </Suspense>
+              )}
+
+              {studentTab === 'assignments' && (
+                <StudentAssignments
+                  state={state}
+                  activeStudent={activeStudent}
+                  onSubmitAssignment={handleSubmitWorksheet}
+                  onRetractSubmission={retractSubmission}
+                  onNotify={notify}
+                  onSwitchToTeacher={() => {}}
+                  onNavigateTab={setStudentTab}
+                />
+              )}
+            </MyProgressHub>
           )}
         </main>
 
-        <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 transition-colors">
-          <div className="mx-auto flex max-w-[1240px] flex-col gap-2 px-4 py-5 text-xs text-slate-500 dark:text-slate-400 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-            <p>MathsByAbdullah · Mathematics Tutoring Portal</p>
-            <p>Signed in as {activeStudent.name} ({activeStudent.gradeLevel})</p>
-          </div>
-        </footer>
+        <HubFooter onTutorSignIn={openTeacherLogin} signedInName={activeStudent.name} />
 
         <ToastBanner message={toastMessage} type={toastType} onDismiss={() => setToastMessage(null)} />
+      </div>
+    );
+  }
+
+  // 2b. Teacher previewing the practice path as a Guest, Free or Signed-In student
+  if (practicePreview) {
+    const previewIsGuest = practicePreview === 'guest';
+    return (
+      <div className="min-h-screen w-full bg-[#070B14]">
+        <div className="sticky top-0 z-40 flex flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-[#0B111E]/95 px-4 py-3 backdrop-blur-sm sm:px-6">
+          <p className="flex items-center gap-2 text-xs font-semibold text-slate-200">
+            <Eye className="h-4 w-4 text-teal-400" aria-hidden="true" />
+            <span>Teacher preview — viewing as {PREVIEW_ROLE_LABEL[practicePreview]}</span>
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] p-1" role="group" aria-label="Preview role">
+              {PREVIEW_ROLE_OPTIONS.map((role) => {
+                const active = practicePreview === role.id;
+                return (
+                  <button
+                    key={role.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setPracticePreview(role.id)}
+                    className={`rounded-full px-3 py-1 text-[11px] font-semibold transition-colors ${
+                      active ? 'bg-teal-500 text-[#04141A]' : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {role.label}
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              onClick={() => setPracticePreview(null)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.04] px-3.5 py-1.5 text-[11px] font-semibold text-slate-200 transition-colors hover:border-white/30 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Exit preview</span>
+            </button>
+          </div>
+        </div>
+
+        <PracticeHub
+          key={`preview-${practicePreview}`}
+          isSignedIn={!previewIsGuest}
+          previewMode
+          levels={practiceLevels}
+          levelsLoading={levelsLoading}
+          summary={null}
+          pointsTotal={0}
+          onGuestAnswer={() => {}}
+          onCompleteSet={() => notify('Preview only — student progress is not saved.')}
+          onSaveGuestProgress={() => notify('Preview only — students would create an account here.')}
+          onGuestGate={() =>
+            notify(
+              previewIsGuest
+                ? 'Guest gate — students are asked to sign in or sign up at this node.'
+                : 'Preview only — this node is open for signed-in students.',
+            )
+          }
+        />
       </div>
     );
   }
@@ -502,6 +974,7 @@ export default function App() {
           onUpdateStudent={updateStudent}
           onDeleteStudent={deleteStudent}
           onToggleEnrollment={toggleStudentEnrollment}
+          onUpdateStudentAccess={updateStudentAccess}
           onAddSession={addSession}
           onUpdateSession={updateSession}
           onDeleteSession={deleteSession}
@@ -513,6 +986,11 @@ export default function App() {
           onDeleteMaterial={deleteMaterial}
           onResetAllData={resetAllData}
           onNotify={notify}
+          practiceLevels={practiceLevels}
+          levelsSync={levelsSync}
+          onSaveLevel={saveLevel}
+          onDeleteLevel={deleteLevel}
+          onPreviewPractice={setPracticePreview}
         />
       </main>
 

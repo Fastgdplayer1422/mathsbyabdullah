@@ -28,6 +28,7 @@ const TEACHER_TABS: { id: TeacherTab; label: string }[] = [
   { id: 'content-manager', label: 'Assignments & Notes' },
   { id: 'courses-manager', label: 'Courses' },
   { id: 'students-enrollments', label: 'Students & Approvals' },
+  { id: 'levels-manager', label: 'Practice Levels' },
 ];
 
 export const TopNav: React.FC<TopNavProps> = ({

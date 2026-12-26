@@ -4,6 +4,15 @@ import { Assignment, Course, LiveSessionHero, PortalState, ScheduleSession, Stud
 import { normalizeExternalUrl } from '../utils/formatters';
 import { createIsolatedAuthClient, supabase } from '../lib/supabase';
 import { selectWithOptionalColumns, writeWithOptionalColumns } from '../lib/supabase-schema';
+import {
+  addUserPoints,
+  fetchFreshProfileAccess,
+  normalizePlan,
+  normalizeTrialStatus,
+  ProfileAccessUpdate,
+  requestFreeTrialRpc,
+  updateProfileAccess,
+} from '../lib/studentProfile';
 
 const sortSessions = (items: ScheduleSession[]) => [...items].sort((a, b) => `${a.date}T${a.startTime}`.localeCompare(`${b.date}T${b.startTime}`));
 const id = () => crypto.randomUUID();
@@ -233,7 +242,7 @@ async function loadProfilesQuery() {
   try {
     const { data, error } = await selectWithOptionalColumns(
       'profiles',
-      'id,full_name,email,role,status,grade_level,notes,request_note,created_at',
+      'id,full_name,email,role,status,grade_level,notes,request_note,created_at,points,plan,trial_status',
       (projection) => supabase.from('profiles').select(projection),
     );
     const rows = error ? [] : data ?? [];
@@ -286,11 +295,11 @@ async function loadPortalState(): Promise<{ state: PortalState; errors: string[]
     authenticated ? loadProfilesQuery() : Promise.resolve({ data: [], error: undefined, debug: { rowCount: null, sample: [], errors: [] } satisfies ProfileQueryDebug }),
     loadQuery('courses', supabase.from('courses').select('*'), []),
     authenticated ? loadQuery('enrollments', supabase.from('enrollments').select('student_id,course_id'), []) : Promise.resolve({ data: [], error: undefined }),
-    authenticated ? loadQuery('app_settings', selectWithOptionalColumns(
+    loadQuery('app_settings', selectWithOptionalColumns(
       'app_settings',
       'meeting_link,live_hero',
       (projection) => supabase.from('app_settings').select(projection).eq('id', 1).maybeSingle(),
-    ), null) : Promise.resolve({ data: null, error: undefined }),
+    ), null),
     authenticated ? loadQuery('class_sessions', supabase.from('class_sessions').select('*'), []) : Promise.resolve({ data: [], error: undefined }),
     authenticated ? loadQuery('assignments', supabase.from('assignments').select('*'), []) : Promise.resolve({ data: [], error: undefined }),
     authenticated ? loadQuery('materials', supabase.from('materials').select('*'), []) : Promise.resolve({ data: [], error: undefined }),
@@ -315,6 +324,9 @@ async function loadPortalState(): Promise<{ state: PortalState; errors: string[]
       requestNote: row.request_note || undefined,
       enrolledCourseIds: enrollmentRows.filter((entry: any) => entry.student_id === row.id).map((entry: any) => entry.course_id),
       createdAt: row.created_at || new Date().toISOString(),
+      points: Number(row.points) || 0,
+      plan: normalizePlan(row.plan),
+      trialStatus: normalizeTrialStatus(row.trial_status),
     }));
   const mappedCourses: Course[] = (courses.data || []).map((row: any) => ({
     id: row.id, code: row.code, title: row.title, batchName: row.batch_name, instructor: row.instructor,
@@ -437,12 +449,22 @@ async function loadPortalState(): Promise<{ state: PortalState; errors: string[]
   const resolvedSubmissions = submissions.error ? cachedSubmissions : mappedSubmissions;
   saveCachedSubmissions(resolvedSubmissions, authUserId);
 
+  // Guests only see the published class details — the meeting URL never reaches them.
+  const rawLiveHero = settings.data?.live_hero || null;
+  const visibleLiveHero = !rawLiveHero
+    ? null
+    : authenticated
+      ? rawLiveHero
+      : rawLiveHero.classTitle
+        ? { ...rawLiveHero, meetingUrl: '' }
+        : null;
+
   return {
     state: {
       ...EMPTY_PORTAL_DATA,
       teacherAccount: DEFAULT_TEACHER_CREDENTIALS,
-      meetingUrl: settings.data?.meeting_link || '',
-      liveHero: settings.data?.live_hero || null,
+      meetingUrl: authenticated ? settings.data?.meeting_link || '' : '',
+      liveHero: visibleLiveHero,
       courses: mappedCourses,
       students,
       sessions: sortSessions(mappedSessions),
@@ -779,6 +801,7 @@ export function usePortalStore() {
       id: data.user.id, name: studentData.name.trim(), email: studentData.email.trim().toLowerCase(),
       status: 'pending', gradeLevel: studentData.gradeLevel, notes: studentData.notes,
       requestNote: studentData.requestNote, enrolledCourseIds: [], createdAt: new Date().toISOString(),
+      points: studentData.points ?? 0, plan: studentData.plan ?? 'free', trialStatus: studentData.trialStatus ?? 'available',
     };
     const next = { ...stateRef.current, students: [created, ...stateRef.current.students] };
     stateRef.current = next;
@@ -1210,6 +1233,62 @@ export function usePortalStore() {
     return refreshAfterTeacherSave('app_settings', payload, data, error);
   }, [refreshAfterTeacherSave]);
   const resetAllData = useCallback(() => persistState(() => EMPTY_PORTAL_DATA), [persistState]);
+  const awardPoints = useCallback(async (studentId: string, amount: number) => {
+    const pointsToAdd = Math.round(amount);
+    if (!studentId || !Number.isFinite(pointsToAdd) || pointsToAdd <= 0) return null;
+    const result = await addUserPoints(pointsToAdd);
+    if (result.error || result.total === undefined) {
+      console.error('[Supabase RPC] add_user_points failed', { studentId, pointsToAdd, error: result.error });
+      return null;
+    }
+    const next = {
+      ...stateRef.current,
+      students: stateRef.current.students.map((student) => student.id === studentId ? { ...student, points: result.total! } : student),
+    };
+    stateRef.current = next;
+    setState(next);
+    return result.total;
+  }, []);
+  const requestTrial = useCallback(async (studentId: string) => {
+    const result = await requestFreeTrialRpc();
+    if (result.error) {
+      console.error('[Supabase RPC] request_free_trial failed', { studentId, error: result.error });
+      return { success: false as const, error: result.error };
+    }
+    const trialStatus = result.status ?? 'pending';
+    const next = {
+      ...stateRef.current,
+      students: stateRef.current.students.map((student) => student.id === studentId ? { ...student, trialStatus } : student),
+    };
+    stateRef.current = next;
+    setState(next);
+    return { success: true as const, trialStatus };
+  }, []);
+  const updateStudentAccess = useCallback(async (studentId: string, updates: ProfileAccessUpdate) => {
+    const result = await updateProfileAccess(studentId, updates);
+    if (!result.success) {
+      console.error('[Supabase] profile access update failed', { studentId, updates, error: result.error });
+      return result;
+    }
+    await refreshPortalData();
+    return result;
+  }, [refreshPortalData]);
+  const refreshStudentAccess = useCallback(async (studentId: string) => {
+    const result = await fetchFreshProfileAccess(studentId);
+    if (result.access) {
+      const access = result.access;
+      const next = {
+        ...stateRef.current,
+        students: stateRef.current.students.map((student) =>
+          student.id.toLowerCase() === studentId.toLowerCase()
+            ? { ...student, plan: access.plan, trialStatus: access.trialStatus, status: access.status }
+            : student),
+      };
+      stateRef.current = next;
+      setState(next);
+    }
+    return result;
+  }, []);
 
-  return { state, loading, loadError, profileDebug, refreshPortalData, logActivity, registerStudent, approveStudent, rejectStudent, changeStudentStatus, addStudent, updateStudent, deleteStudent, toggleStudentEnrollment, publishLiveHero, addCourse, updateCourse, deleteCourse, addSession, updateSession, deleteSession, addAssignment, updateAssignment, deleteAssignment, submitAssignment, retractSubmission, gradeAssignment, addMaterial, deleteMaterial, saveMeetingLink, resetAllData };
+  return { state, loading, loadError, profileDebug, refreshPortalData, refreshStudentAccess, logActivity, registerStudent, approveStudent, rejectStudent, changeStudentStatus, addStudent, updateStudent, deleteStudent, toggleStudentEnrollment, publishLiveHero, addCourse, updateCourse, deleteCourse, addSession, updateSession, deleteSession, addAssignment, updateAssignment, deleteAssignment, submitAssignment, retractSubmission, gradeAssignment, addMaterial, deleteMaterial, saveMeetingLink, resetAllData, awardPoints, requestTrial, updateStudentAccess };
 }
