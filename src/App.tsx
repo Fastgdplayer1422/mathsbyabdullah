@@ -206,12 +206,11 @@ export default function App() {
       return;
     }
 
-    const { data: profile, error: restoreLookupError } = await selectWithOptionalColumns(
+    const { data: profile } = await selectWithOptionalColumns(
       'profiles',
       PROFILE_SELECT_COLUMNS,
       (projection) => supabase.from('profiles').select(projection).eq('id', userId).maybeSingle(),
     );
-    console.log('[v0] restore profile lookup', { userId, userEmail, found: Boolean(profile), error: restoreLookupError?.message, code: restoreLookupError?.code });
 
     const isTeacher = userEmail === 'aa6993248@gmail.com' || profile?.role?.trim().toLowerCase() === 'teacher';
     if (isTeacher) {
@@ -307,12 +306,11 @@ export default function App() {
     }
 
     const userEmail = data.user.email?.trim().toLowerCase();
-    const { data: profile, error: profileLookupError } = await selectWithOptionalColumns(
+    const { data: profile } = await selectWithOptionalColumns(
       'profiles',
       PROFILE_SELECT_COLUMNS,
       (projection) => supabase.from('profiles').select(projection).eq('id', data.user.id).maybeSingle(),
     );
-    console.log('[v0] sign-in profile lookup', { userId: data.user.id, found: Boolean(profile), error: profileLookupError?.message, code: profileLookupError?.code });
 
     const isTeacher = userEmail === 'aa6993248@gmail.com' || profile?.role?.trim().toLowerCase() === 'teacher';
 
