@@ -119,7 +119,7 @@ export const TopNav: React.FC<TopNavProps> = ({
                     {isStudentTab && pendingRequestsCount > 0 && (
                       <span
                         className="inline-flex items-center justify-center rounded-full bg-teal-600 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums leading-none"
-                        title={`${pendingRequestsCount} pending approval request(s)`}
+                        title={`${pendingRequestsCount} pending verification request(s)`}
                       >
                         {pendingRequestsCount}
                       </span>

@@ -22,6 +22,7 @@ import {
   StudentStatus,
   StudyMaterial,
   TeacherTab,
+  VerificationStatus,
 } from '../../types/portal';
 import type { PracticeLevel } from '../../data/practiceLevels';
 import type { BiomeAvailability } from '../../data/biomes';
@@ -34,7 +35,7 @@ import { CoursesManager } from './CoursesManager';
 import { LevelsManager } from './LevelsManager';
 import { ScheduleManager } from './ScheduleManager';
 import { StudentsManager } from './StudentsManager';
-import type { ProfileAccessUpdate } from '../../lib/studentProfile';
+import type { ProfileAccessUpdate, StudentProfileDetailsInput } from '../../lib/studentProfile';
 
 interface TeacherAdminProps {
   state: PortalState;
@@ -54,6 +55,9 @@ interface TeacherAdminProps {
   onDeleteStudent: (id: string) => void;
   onToggleEnrollment: (studentId: string, courseId: string) => void;
   onUpdateStudentAccess: (studentId: string, updates: ProfileAccessUpdate) => Promise<{ success: boolean; error?: string }>;
+  onUpdateStudentProfile: (studentId: string, details: StudentProfileDetailsInput) => Promise<{ success: boolean; error?: string }>;
+  onUpdateStudentVerification: (studentId: string, status: VerificationStatus) => Promise<{ success: boolean; error?: string }>;
+  onSendPasswordReset: (email: string) => Promise<{ success: boolean; error?: string }>;
   onAddSession: (session: Omit<ScheduleSession, 'id'>) => Promise<boolean>;
   onUpdateSession: (id: string, updates: Partial<Omit<ScheduleSession, 'id'>>) => Promise<boolean>;
   onDeleteSession: (id: string) => void;
@@ -100,6 +104,9 @@ export const TeacherAdmin: React.FC<TeacherAdminProps> = ({
   onDeleteStudent,
   onToggleEnrollment,
   onUpdateStudentAccess,
+  onUpdateStudentProfile,
+  onUpdateStudentVerification,
+  onSendPasswordReset,
   onAddSession,
   onUpdateSession,
   onDeleteSession,
@@ -128,7 +135,7 @@ export const TeacherAdmin: React.FC<TeacherAdminProps> = ({
   const levels = practiceLevels ?? [];
 
   const pendingCount = useMemo(
-    () => students.filter((student) => (student.status ?? '').trim().toLowerCase() === 'pending').length,
+    () => students.filter((student) => student.verificationStatus === 'pending').length,
     [students]
   );
 
@@ -286,11 +293,11 @@ export const TeacherAdmin: React.FC<TeacherAdminProps> = ({
             }`}
             aria-hidden="true"
           />
-          <span>5. Students &amp; Approvals</span>
+          <span>5. Students &amp; Verification</span>
           {pendingCount > 0 && (
             <span
               className="rounded-full bg-teal-600 px-1.5 py-0.2 text-[10px] font-bold text-white tabular-nums"
-              title={`${pendingCount} pending registration request(s)`}
+              title={`${pendingCount} pending verification request(s)`}
             >
               {pendingCount}
             </span>
@@ -375,6 +382,9 @@ export const TeacherAdmin: React.FC<TeacherAdminProps> = ({
           onDeleteStudent={onDeleteStudent}
           onToggleEnrollment={onToggleEnrollment}
           onUpdateStudentAccess={onUpdateStudentAccess}
+          onUpdateStudentProfile={onUpdateStudentProfile}
+          onUpdateStudentVerification={onUpdateStudentVerification}
+          onSendPasswordReset={onSendPasswordReset}
           onGradeAssignment={onGradeAssignment}
           onNotify={onNotify}
         />

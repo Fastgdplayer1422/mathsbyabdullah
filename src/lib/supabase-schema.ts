@@ -28,7 +28,7 @@ function getMissingColumn(error: unknown) {
   const record = error && typeof error === 'object' ? error as { message?: unknown; details?: unknown; hint?: unknown } : undefined;
   const text = [record?.message, record?.details, record?.hint].filter((value): value is string => typeof value === 'string').join(' ');
   return text.match(/Could not find the ['\"]([a-zA-Z_][a-zA-Z0-9_]*)['\"] column/i)?.[1]
-    ?? text.match(/column ['\"]?([a-zA-Z_][a-zA-Z0-9_]*)['\"]? does not exist/i)?.[1]
+    ?? text.match(/column ['\"]?(?:[a-zA-Z_][a-zA-Z0-9_]*\.)?([a-zA-Z_][a-zA-Z0-9_]*)['\"]? does not exist/i)?.[1]
     ?? null;
 }
 

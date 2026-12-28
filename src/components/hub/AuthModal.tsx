@@ -6,12 +6,12 @@ import {
   Lock,
   Mail,
   Sparkles,
-  User,
   X,
 } from 'lucide-react';
 import { AuthGateIntent } from '../../types/portal';
 import { validateStudentEmail } from '../../utils/formatters';
 import { BrandMonogram } from '../BrandMonogram';
+import { SignupFields, createSignupDraft, validateSignupDraft, type SignupDraft } from '../auth/SignupFields';
 
 interface AuthModalProps {
   mode: 'signin' | 'signup';
@@ -20,23 +20,9 @@ interface AuthModalProps {
   guestPoints?: number;
   onClose: () => void;
   onStudentLogin: (email: string, password: string) => Promise<{ error?: string }>;
-  onStudentRegister: (data: {
-    name: string;
-    email: string;
-    password: string;
-    gradeLevel: string;
-    requestNote?: string;
-  }) => Promise<{ success: boolean; error?: string; confirmationRequired?: boolean }>;
+  onStudentRegister: (data: SignupDraft) => Promise<{ success: boolean; error?: string; confirmationRequired?: boolean }>;
   onOpenTeacherLogin: () => void;
 }
-
-const GRADE_OPTIONS = [
-  'Year 10 / IGCSE',
-  'Year 11 / IGCSE',
-  'Year 12 / AS Level',
-  'Year 13 / A2 Level',
-  'O Level Candidate',
-];
 
 function getIntentNote(intent: AuthGateIntent, guestPoints: number, trialCourse?: string): string | null {
   switch (intent) {
@@ -76,13 +62,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [studentPassword, setStudentPassword] = useState('');
   const [studentRememberMe, setStudentRememberMe] = useState(true);
 
-  const [regName, setRegName] = useState('');
-  const [regEmail, setRegEmail] = useState('');
-  const [regPassword, setRegPassword] = useState('');
-  const [regGrade, setRegGrade] = useState('Year 11 / IGCSE');
-  const [regNote, setRegNote] = useState(
-    intent === 'trial' && trialCourse ? `I'd like to request a free trial for ${trialCourse}.` : '',
-  );
+  const [reg, setReg] = useState<SignupDraft>(() => createSignupDraft());
+  const updateReg = React.useCallback((patch: Partial<SignupDraft>) => {
+    setReg((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  useEffect(() => {
+    if (intent === 'trial' && trialCourse) {
+      setReg((prev) => ({ ...prev, requestNote: prev.requestNote || `I'd like to request a free trial for ${trialCourse}.` }));
+    }
+  }, [intent, trialCourse]);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -137,8 +126,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setErrorMessage(result.error);
         const lower = result.error.toLowerCase();
         if (lower.includes('no student profile') || lower.includes('complete your registration')) {
-          setRegEmail(studentEmail.trim().toLowerCase());
-          setRegPassword(studentPassword);
+          updateReg({ email: studentEmail.trim().toLowerCase(), password: studentPassword });
           setStudentMode('signup');
         }
       }
@@ -154,43 +142,39 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setErrorMessage(null);
     setSuccessMessage(null);
 
-    if (!regName.trim() || !regEmail.trim() || !regPassword.trim()) {
-      setErrorMessage('Please fill in all required fields.');
+    const draftError = validateSignupDraft(reg);
+    if (draftError) {
+      setErrorMessage(draftError);
       return;
     }
 
-    const emailCheck = validateStudentEmail(regEmail);
+    const emailCheck = validateStudentEmail(reg.email);
     if (!emailCheck.valid) {
       setErrorMessage(emailCheck.error || 'Please enter a valid personal or school email.');
-      return;
-    }
-
-    if (regPassword.length < 8) {
-      setErrorMessage('Password must be at least 8 characters long.');
       return;
     }
 
     setIsSubmitting(true);
     try {
       const res = await onStudentRegister({
-        name: regName.trim(),
-        email: regEmail.trim().toLowerCase(),
-        password: regPassword,
-        gradeLevel: regGrade.trim(),
-        requestNote: regNote.trim(),
+        ...reg,
+        firstName: reg.firstName.trim(),
+        lastName: reg.lastName.trim(),
+        username: reg.username.trim().toLowerCase(),
+        email: reg.email.trim().toLowerCase(),
+        gradeLevel: reg.gradeLevel.trim(),
+        requestNote: reg.requestNote.trim(),
       });
 
       if (!res.success) {
-        setErrorMessage(res.error || 'Unable to submit registration. Please try again.');
+        setErrorMessage(res.error || 'Unable to create your account. Please try again.');
         return;
       }
 
-      setSuccessMessage(
-        res.confirmationRequired
-          ? 'Check your email to confirm your account. Once confirmed, sign in to see your approval status.'
-          : 'Registration submitted. Your account is pending teacher approval.',
-      );
-      setStudentMode('signin');
+      if (res.confirmationRequired) {
+        setSuccessMessage('Check your email to confirm your account, then sign in.');
+        setStudentMode('signin');
+      }
     } catch {
       setErrorMessage('Registration could not be completed. Please try again.');
     } finally {
@@ -366,96 +350,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </form>
           ) : (
             <form onSubmit={handleSignUp} className="space-y-3.5">
-              <div className="space-y-1.5">
-                <label htmlFor="modal-reg-name" className="block text-xs font-semibold text-slate-900 dark:text-slate-200">
-                  Full name
-                </label>
-                <div className="relative">
-                  <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" aria-hidden="true" />
-                  <input
-                    id="modal-reg-name"
-                    type="text"
-                    required
-                    autoComplete="name"
-                    disabled={isSubmitting}
-                    value={regName}
-                    onChange={(e) => setRegName(e.target.value)}
-                    placeholder="e.g. Taha Siddiqui"
-                    className={plainInputClass + ' pl-10'}
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <label htmlFor="modal-reg-email" className="block text-xs font-semibold text-slate-900 dark:text-slate-200">
-                    Email address
-                  </label>
-                  <input
-                    id="modal-reg-email"
-                    type="email"
-                    required
-                    autoComplete="email"
-                    disabled={isSubmitting}
-                    value={regEmail}
-                    onChange={(e) => setRegEmail(e.target.value)}
-                    placeholder="student@gmail.com"
-                    className={plainInputClass}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label htmlFor="modal-reg-password" className="block text-xs font-semibold text-slate-900 dark:text-slate-200">
-                    Create password
-                  </label>
-                  <input
-                    id="modal-reg-password"
-                    type="password"
-                    required
-                    autoComplete="new-password"
-                    disabled={isSubmitting}
-                    value={regPassword}
-                    onChange={(e) => setRegPassword(e.target.value)}
-                    placeholder="At least 8 characters"
-                    className={plainInputClass}
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="modal-reg-grade" className="block text-xs font-semibold text-slate-900 dark:text-slate-200">
-                  Academic grade / exam target
-                </label>
-                <select
-                  id="modal-reg-grade"
-                  value={regGrade}
-                  disabled={isSubmitting}
-                  onChange={(e) => setRegGrade(e.target.value)}
-                  className={plainInputClass}
-                >
-                  {GRADE_OPTIONS.map((grade) => (
-                    <option key={grade} value={grade}>{grade}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="modal-reg-note" className="block text-xs font-semibold text-slate-900 dark:text-slate-200">
-                  Request course / note to Abdullah (optional)
-                </label>
-                <textarea
-                  id="modal-reg-note"
-                  rows={2}
-                  disabled={isSubmitting}
-                  value={regNote}
-                  onChange={(e) => setRegNote(e.target.value)}
-                  placeholder="e.g. Interested in IGCSE Mathematics Extended paper drills..."
-                  className={plainInputClass + ' text-xs'}
-                />
-              </div>
-
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Disposable and placeholder domains (@example.com, @test.com) are rejected. Please use your legitimate personal or school email.
-              </p>
+              <SignupFields
+                idPrefix="modal"
+                draft={reg}
+                onChange={updateReg}
+                disabled={isSubmitting}
+                inputClass={plainInputClass}
+              />
 
               <button
                 type="submit"
@@ -465,7 +366,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 {isSubmitting ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin text-white" aria-hidden="true" />
-                    <span>Submitting registration...</span>
+                    <span>Creating your account...</span>
                   </>
                 ) : (
                   <>

@@ -3,12 +3,16 @@ import {
   ArrowRight,
   BookOpen,
   CheckCircle2,
+  Clock3,
+  Loader2,
   LockKeyhole,
+  ShieldCheck,
   Star,
   Target,
 } from 'lucide-react';
 import { Student, StudentTab } from '../../types/portal';
 import { SubscriptionDialog } from './SubscriptionDialog';
+import { VerifiedBadge } from '../VerifiedBadge';
 import { PRACTICE_TOPICS, STRANDS, TOTAL_QUESTIONS } from '../../data/practiceSyllabus';
 import {
   PracticeSummary,
@@ -24,6 +28,7 @@ interface MyProgressHubProps {
   onStudentTabChange: (tab: StudentTab) => void;
   onGoToPractice: () => void;
   onUpgradePlan: () => void;
+  onRequestVerification: () => Promise<void>;
   children: React.ReactNode;
 }
 
@@ -42,11 +47,23 @@ export const MyProgressHub: React.FC<MyProgressHubProps> = ({
   onStudentTabChange,
   onGoToPractice,
   onUpgradePlan,
+  onRequestVerification,
   children,
 }) => {
   const [showPlans, setShowPlans] = useState(false);
+  const [requestingVerification, setRequestingVerification] = useState(false);
   const firstName = activeStudent.name.split(' ')[0] || 'student';
   const topicsPracticed = Object.keys(summary.byTopic).length;
+
+  const handleRequestVerification = async () => {
+    if (requestingVerification) return;
+    setRequestingVerification(true);
+    try {
+      await onRequestVerification();
+    } finally {
+      setRequestingVerification(false);
+    }
+  };
 
   const workspaceTabs = (
     <div
@@ -89,17 +106,81 @@ export const MyProgressHub: React.FC<MyProgressHubProps> = ({
         <p className="text-[11px] font-bold uppercase tracking-wider text-teal-600 dark:text-teal-400">
           My Progress
         </p>
-        <h1 className="font-display text-3xl font-extrabold leading-[1.1] tracking-tight text-slate-900 dark:text-slate-100 sm:text-4xl text-balance">
-          Welcome back, {firstName}.
-        </h1>
-        <p className="max-w-2xl text-sm leading-relaxed text-slate-600 dark:text-slate-400 text-pretty">
-          Your practice points, topic mastery and classroom work in one place
-          {activeStudent.gradeLevel ? ` · ${activeStudent.gradeLevel}` : ''}.
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <h1 className="font-display text-3xl font-extrabold leading-[1.1] tracking-tight text-slate-900 dark:text-slate-100 sm:text-4xl text-balance">
+            Welcome back, {firstName}.
+          </h1>
+          {activeStudent.verificationStatus === 'verified' && (
+            <VerifiedBadge status="verified" className="mt-1" />
+          )}
+        </div>
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+          {activeStudent.username && (
+            <span className="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-xs font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
+              @{activeStudent.username}
+            </span>
+          )}
+          <span className="text-pretty">
+            Your practice points, topic mastery and classroom work in one place
+            {activeStudent.gradeLevel ? ` · ${activeStudent.gradeLevel}` : ''}.
+          </span>
         </p>
         <p className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
           {TOTAL_QUESTIONS} questions across {PRACTICE_TOPICS.length} IGCSE 0580 topics · points save automatically when you finish a set.
         </p>
       </header>
+
+      {activeStudent.verificationStatus === 'unverified' && (
+        <section
+          aria-labelledby="verification-heading"
+          className="flex flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900 sm:flex-row sm:items-center sm:justify-between sm:p-6"
+        >
+          <div className="flex items-start gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300">
+              <ShieldCheck className="h-5 w-5" aria-hidden="true" />
+            </span>
+            <div>
+              <h2 id="verification-heading" className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                Get your account verified
+              </h2>
+              <p className="mt-0.5 max-w-xl text-sm leading-relaxed text-slate-600 dark:text-slate-400 text-pretty">
+                Request verification and Abdullah will review your account. Once approved, a Verified checkmark
+                appears next to your name everywhere in the study hub.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => { void handleRequestVerification(); }}
+            disabled={requestingVerification}
+            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:cursor-wait disabled:opacity-60 dark:bg-indigo-600 dark:hover:bg-indigo-500"
+          >
+            {requestingVerification ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+            )}
+            <span>{requestingVerification ? 'Sending request...' : 'Request Verification'}</span>
+          </button>
+        </section>
+      )}
+
+      {activeStudent.verificationStatus === 'pending' && (
+        <section
+          aria-labelledby="verification-pending-heading"
+          className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200 sm:p-5"
+        >
+          <Clock3 className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+          <div>
+            <h2 id="verification-pending-heading" className="font-display text-base font-bold">
+              Verification Pending
+            </h2>
+            <p className="mt-0.5 text-sm leading-relaxed text-amber-800 dark:text-amber-300 text-pretty">
+              Abdullah is reviewing your account. The Verified checkmark appears next to your name as soon as it is approved.
+            </p>
+          </div>
+        </section>
+      )}
 
       {/* Practice summary */}
       <section aria-labelledby="practice-summary-heading" className="space-y-5">

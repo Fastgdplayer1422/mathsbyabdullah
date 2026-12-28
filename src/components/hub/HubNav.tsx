@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Loader2, Lock, LogIn, LogOut } from 'lucide-react';
 import { HubTab, Student } from '../../types/portal';
 import { BrandMonogram } from '../BrandMonogram';
+import { VerifiedBadge } from '../VerifiedBadge';
 
 interface HubNavProps {
   activeTab: HubTab;
@@ -128,14 +129,22 @@ export const HubNav: React.FC<HubNavProps> = ({
             <>
               <div
                 className="flex items-center gap-2 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 py-1 pl-1.5 pr-1.5 sm:pr-3 shrink-0"
-                title={activeStudent ? `${activeStudent.name} (${activeStudent.gradeLevel})` : 'Student'}
+                title={
+                  activeStudent
+                    ? `${activeStudent.name}${activeStudent.username ? ` (@${activeStudent.username})` : ''}${activeStudent.gradeLevel ? ` · ${activeStudent.gradeLevel}` : ''}`
+                    : 'Student'
+                }
               >
                 <span className="flex h-6 w-6 items-center justify-center rounded-full bg-indigo-600 dark:bg-indigo-500 text-[11px] font-bold text-white">
                   {activeStudent ? getInitials(activeStudent.name) : 'ST'}
                 </span>
-                <span className="hidden sm:inline max-w-[110px] truncate text-xs font-medium text-slate-900 dark:text-slate-100">
+                <span className="hidden sm:inline max-w-[150px] truncate text-xs font-medium text-slate-900 dark:text-slate-100">
                   {activeStudent ? activeStudent.name : 'Student'}
+                  {activeStudent?.username && (
+                    <span className="ml-1 font-normal text-slate-500 dark:text-slate-400">@{activeStudent.username}</span>
+                  )}
                 </span>
+                {activeStudent && <VerifiedBadge status={activeStudent.verificationStatus} compact />}
               </div>
 
               {signOutError && (

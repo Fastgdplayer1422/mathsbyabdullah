@@ -2,7 +2,9 @@ import React, { useMemo, useState } from 'react';
 import type { ProfileQueryDebug } from '../../hooks/usePortalStore';
 import {
   AlertCircle,
+  AtSign,
   Award,
+  BadgeCheck,
   BookOpen,
   Check,
   CheckCircle2,
@@ -11,10 +13,13 @@ import {
   Download,
   ExternalLink,
   FileCheck,
+  Pencil,
   Plus,
   RotateCcw,
   Search,
+  Send,
   ShieldAlert,
+  ShieldCheck,
   Star,
   Trash2,
   UserCheck,
@@ -32,13 +37,15 @@ import {
   StudentStatus,
   StudentSubmission,
   TrialStatus,
+  VerificationStatus,
 } from '../../types/portal';
 import { downloadDataUrl, formatFileSize, readFileAsDataUrl } from '../../utils/fileHelpers';
 import { formatReadableDate, validateStudentEmail } from '../../utils/formatters';
 import { UploadedFileMeta } from '../../types/portal';
 import { PdfPreviewDialog } from '../PdfPreviewDialog';
+import { VerifiedBadge } from '../VerifiedBadge';
 import { supabase } from '../../lib/supabase';
-import { ProfileAccessUpdate, TRIAL_STATUS_LABELS } from '../../lib/studentProfile';
+import { ProfileAccessUpdate, StudentProfileDetailsInput, TRIAL_STATUS_LABELS } from '../../lib/studentProfile';
 
 interface StudentsManagerProps {
   state: PortalState;
@@ -51,6 +58,9 @@ interface StudentsManagerProps {
   onDeleteStudent: (id: string) => void;
   onToggleEnrollment: (studentId: string, courseId: string) => void;
   onUpdateStudentAccess: (studentId: string, updates: ProfileAccessUpdate) => Promise<{ success: boolean; error?: string }>;
+  onUpdateStudentProfile: (studentId: string, details: StudentProfileDetailsInput) => Promise<{ success: boolean; error?: string }>;
+  onUpdateStudentVerification: (studentId: string, status: VerificationStatus) => Promise<{ success: boolean; error?: string }>;
+  onSendPasswordReset: (email: string) => Promise<{ success: boolean; error?: string }>;
   onGradeAssignment: (
     assignmentId: string,
     studentId: string,
@@ -146,11 +156,76 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
   onDeleteStudent,
   onToggleEnrollment,
   onUpdateStudentAccess,
+  onUpdateStudentProfile,
+  onUpdateStudentVerification,
+  onSendPasswordReset,
   onGradeAssignment,
   onNotify,
 }) => {
   // Search query
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Verification requests
+  const [verificationBusyId, setVerificationBusyId] = useState<string | null>(null);
+
+  const handleVerificationDecision = async (student: Student, status: VerificationStatus) => {
+    setVerificationBusyId(student.id);
+    try {
+      await onUpdateStudentVerification(student.id, status);
+    } finally {
+      setVerificationBusyId(null);
+    }
+  };
+
+  // Edit user modal (username + name, reset email)
+  const [editStudent, setEditStudent] = useState<Student | null>(null);
+  const [editUsername, setEditUsername] = useState('');
+  const [editFirstName, setEditFirstName] = useState('');
+  const [editLastName, setEditLastName] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
+
+  const openEditStudent = (student: Student) => {
+    const [fallbackFirst = '', ...fallbackRest] = student.name.split(/\s+/);
+    setEditStudent(student);
+    setEditUsername(student.username ?? '');
+    setEditFirstName(student.firstName || fallbackFirst);
+    setEditLastName(student.lastName || fallbackRest.join(' '));
+    setEditError(null);
+    setResetBusy(false);
+  };
+
+  const handleSaveStudentProfile = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!editStudent || savingEdit) return;
+    setSavingEdit(true);
+    setEditError(null);
+    try {
+      const result = await onUpdateStudentProfile(editStudent.id, {
+        username: editUsername,
+        firstName: editFirstName,
+        lastName: editLastName,
+      });
+      if (!result.success) {
+        setEditError(result.error || 'Unable to save these changes.');
+        return;
+      }
+      setEditStudent(null);
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleSendResetEmail = async () => {
+    if (!editStudent || resetBusy) return;
+    setResetBusy(true);
+    try {
+      await onSendPasswordReset(editStudent.email);
+    } finally {
+      setResetBusy(false);
+    }
+  };
 
   // Plan / free-trial updates
   const [accessBusyId, setAccessBusyId] = useState<string | null>(null);
@@ -265,6 +340,10 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
     return state.students.filter((student) => student.trialStatus === 'pending');
   }, [state.students]);
 
+  const verificationRequests = useMemo(() => {
+    return state.students.filter((student) => student.verificationStatus === 'pending');
+  }, [state.students]);
+
   const filteredActiveStudents = useMemo(() => {
     if (!searchQuery.trim()) return activeStudents;
     const q = searchQuery.toLowerCase();
@@ -272,7 +351,8 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
       (s) =>
         s.name.toLowerCase().includes(q) ||
         s.email.toLowerCase().includes(q) ||
-        s.gradeLevel.toLowerCase().includes(q)
+        s.gradeLevel.toLowerCase().includes(q) ||
+        (s.username ?? '').toLowerCase().includes(q.replace(/^@/, ''))
     );
   }, [activeStudents, searchQuery]);
 
@@ -358,7 +438,8 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
       await onAddStudent({
         name: addName.trim(),
         email: emailNormalized,
-        status: 'pending',
+        status: 'approved',
+        verificationStatus: 'unverified',
         gradeLevel: addGrade.trim(),
         notes: addNotes.trim(),
         enrolledCourseIds: [],
@@ -380,7 +461,7 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
     setAddCourses([]);
     setAddEmailError(null);
     setShowAddModal(false);
-    onNotify(`Created a student account for ${emailNormalized}. Review the pending request to approve and enroll them.`);
+    onNotify(`Created a student account for ${emailNormalized}. They can sign in immediately — enroll them in a batch from the directory.`);
   };
 
   const openGradeModal = (asg: Assignment, currentSub?: StudentSubmission) => {
@@ -444,16 +525,16 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <h2 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
-              Registration Requests &amp; Student Directory
+              Verification Requests &amp; Student Directory
             </h2>
-            {pendingStudents.length > 0 && (
+            {verificationRequests.length > 0 && (
               <span className="rounded-full bg-indigo-600 dark:bg-indigo-500 px-2.5 py-0.5 text-xs font-bold text-white tabular-nums">
-                {pendingStudents.length} Pending
+                {verificationRequests.length} Pending
               </span>
             )}
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-400">
-            Review new student signups, grant batch permissions, and track individual progress.
+            New students get in instantly. Verify accounts, edit usernames and names, and track progress here.
           </p>
         </div>
 
@@ -467,7 +548,92 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
         </button>
       </div>
 
-      {/* 1. Pending Approvals Queue (at the top) */}
+      {/* 1. Verification Requests (verification_status === 'pending') */}
+      <section aria-label="Verification Requests" className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="h-4 w-4 text-indigo-600 dark:text-indigo-400" aria-hidden="true" />
+            <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+              Verification Requests ({verificationRequests.length})
+            </h3>
+          </div>
+          <span className="text-xs text-slate-500 dark:text-slate-400">
+            Students with verification_status = pending
+          </span>
+        </div>
+
+        {verificationRequests.length === 0 ? (
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 text-xs text-slate-500 dark:text-slate-400">
+            No verification requests are waiting. Students tap &ldquo;Request Verification&rdquo; in My Progress when they want to be verified.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-3.5">
+            {verificationRequests.map((student) => {
+              const busy = verificationBusyId === student.id;
+              return (
+                <article
+                  key={student.id}
+                  className="flex flex-col gap-4 rounded-2xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/60 dark:bg-indigo-950/30 p-5 shadow-sm sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                        {student.name}
+                      </span>
+                      {student.username && (
+                        <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                          @{student.username}
+                        </span>
+                      )}
+                      <VerifiedBadge status="pending" />
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {student.email}
+                      {student.gradeLevel ? ` · ${student.gradeLevel}` : ''}
+                    </p>
+                  </div>
+
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => { void handleVerificationDecision(student, 'verified'); }}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-slate-800 disabled:cursor-wait disabled:opacity-50 dark:bg-indigo-600 dark:hover:bg-indigo-500"
+                    >
+                      {busy ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <BadgeCheck className="h-3.5 w-3.5 text-teal-400" aria-hidden="true" />
+                      )}
+                      <span>Verify</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => { void handleVerificationDecision(student, 'unverified'); }}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-400 disabled:cursor-wait disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Decline / Reset</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditStudent(student)}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-indigo-300 hover:text-indigo-700 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                    >
+                      <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Edit user</span>
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* 1b. Legacy pending approvals (pre-instant-signup accounts only) */}
+      {pendingStudents.length > 0 && (
       <section aria-label="Pending Approvals" className="space-y-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -558,8 +724,9 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
           </div>
         )}
       </section>
+      )}
 
-      {/* 1b. Free Trial Requests (trial_status === 'pending') */}
+      {/* 1c. Free Trial Requests (trial_status === 'pending') */}
       <section aria-label="Free Trial Requests" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -666,6 +833,12 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
                           <h4 className="font-display text-base font-bold text-slate-900 dark:text-slate-100 hover:text-indigo-600 dark:text-indigo-400 transition-colors">
                             {student.name}
                           </h4>
+                          {student.username && (
+                            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                              @{student.username}
+                            </span>
+                          )}
+                          <VerifiedBadge status={student.verificationStatus} compact />
                           <span
                             className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                               isRejected
@@ -680,8 +853,12 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
                           </span>
                         </div>
 
-                        <p className="text-xs text-slate-500 dark:text-slate-400">
-                          {student.email} · Registered {formatReadableDate(student.createdAt.slice(0, 10), false)}
+                        <p className="flex flex-wrap items-center gap-x-2 text-xs text-slate-500 dark:text-slate-400">
+                          <span>{student.email}</span>
+                          <span>· Registered {formatReadableDate(student.createdAt.slice(0, 10), false)}</span>
+                          {student.verificationStatus !== 'verified' && (
+                            <VerifiedBadge status={student.verificationStatus} />
+                          )}
                         </p>
 
                         {student.notes && (
@@ -699,6 +876,15 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
                         className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100 hover:bg-[#E7E5E4]/60 whitespace-nowrap shrink-0"
                       >
                         <span>Profile &amp; Logs ({logCount})</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => openEditStudent(student)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100 hover:border-indigo-300 hover:text-indigo-700 dark:hover:text-indigo-300 whitespace-nowrap shrink-0"
+                      >
+                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Edit user</span>
                       </button>
 
                       {isRejected ? (
@@ -772,6 +958,161 @@ export const StudentsManager: React.FC<StudentsManagerProps> = ({
           </div>
         )}
       </section>
+
+      {/* Edit User Modal (username, name, email + password reset) */}
+      {editStudent && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-user-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[2px]"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !savingEdit) setEditStudent(null);
+          }}
+        >
+          <div className="w-full max-w-lg space-y-5 rounded-3xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
+              <div className="space-y-1">
+                <span className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">Edit user</span>
+                <h3 id="edit-user-modal-title" className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+                  {editStudent.name}
+                </h3>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                  {editStudent.username && <span>@{editStudent.username}</span>}
+                  <VerifiedBadge status={editStudent.verificationStatus} />
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditStudent(null)}
+                disabled={savingEdit}
+                aria-label="Close edit user dialog"
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveStudentProfile} className="space-y-4">
+              {editError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{editError}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <label htmlFor="edit-user-first-name" className="block text-xs font-semibold text-slate-900 dark:text-slate-200">
+                    First name
+                  </label>
+                  <input
+                    id="edit-user-first-name"
+                    type="text"
+                    required
+                    disabled={savingEdit}
+                    value={editFirstName}
+                    onChange={(event) => setEditFirstName(event.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-indigo-600 focus:bg-white focus:outline-none disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="edit-user-last-name" className="block text-xs font-semibold text-slate-900 dark:text-slate-200">
+                    Last name
+                  </label>
+                  <input
+                    id="edit-user-last-name"
+                    type="text"
+                    required
+                    disabled={savingEdit}
+                    value={editLastName}
+                    onChange={(event) => setEditLastName(event.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-indigo-600 focus:bg-white focus:outline-none disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="edit-user-username" className="block text-xs font-semibold text-slate-900 dark:text-slate-200">
+                  Username
+                </label>
+                <div className="relative">
+                  <AtSign
+                    className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="edit-user-username"
+                    type="text"
+                    required
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    maxLength={24}
+                    disabled={savingEdit}
+                    value={editUsername}
+                    onChange={(event) => setEditUsername(event.target.value)}
+                    placeholder="lowercase, no spaces"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm text-slate-900 focus:border-indigo-600 focus:bg-white focus:outline-none disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Saved lowercase with no spaces. 3–24 characters: letters, numbers, dots and underscores.
+                </p>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setEditStudent(null)}
+                  disabled={savingEdit}
+                  className="rounded-full border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="inline-flex items-center gap-2 rounded-full bg-slate-900 px-5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:cursor-wait disabled:opacity-50 dark:bg-indigo-600 dark:hover:bg-indigo-500"
+                >
+                  {savingEdit && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                  <span>{savingEdit ? 'Saving...' : 'Save changes'}</span>
+                </button>
+              </div>
+            </form>
+
+            <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950/40">
+              <div>
+                <h4 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">Email &amp; password</h4>
+                <p className="mt-0.5 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                  Email and password belong to the student&apos;s Supabase login and cannot be overwritten from here.
+                  Send a reset email so they can choose a new password themselves.
+                </p>
+              </div>
+              <dl className="text-xs">
+                <dt className="font-semibold text-slate-500 dark:text-slate-400">Current email</dt>
+                <dd className="mt-0.5 break-all font-semibold text-slate-900 dark:text-slate-100">{editStudent.email || 'No email on file'}</dd>
+              </dl>
+              <button
+                type="button"
+                disabled={resetBusy || !editStudent.email}
+                onClick={() => { void handleSendResetEmail(); }}
+                className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-800 transition-colors hover:border-indigo-300 hover:text-indigo-700 disabled:cursor-wait disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:text-indigo-300"
+              >
+                {resetBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>{resetBusy ? 'Sending...' : 'Send Password Reset Email'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Approve & Enroll Modal */}
       {approvingStudent && (

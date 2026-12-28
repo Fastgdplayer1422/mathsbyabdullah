@@ -7,6 +7,8 @@ const PhotoToPdfScanner = lazy(() =>
   import('./components/student/PhotoToPdfScanner').then(({ PhotoToPdfScanner }) => ({ default: PhotoToPdfScanner })),
 );
 import { PendingApprovalPage } from './components/auth/PendingApprovalPage';
+import { ResetPasswordPage } from './components/auth/ResetPasswordPage';
+import { type SignupDraft } from './components/auth/SignupFields';
 import { StudentAssignments } from './components/student/StudentAssignments';
 import { StudentDashboard } from './components/student/StudentDashboard';
 import { StudentSchedule } from './components/student/StudentSchedule';
@@ -20,11 +22,11 @@ import { PracticeHub } from './components/practice/PracticeHub';
 import { usePortalStore } from './hooks/usePortalStore';
 import { usePracticeLevels } from './hooks/usePracticeLevels';
 import { useBiomes } from './hooks/useBiomes';
-import { PracticePreviewRole, AuthGateIntent, HubTab, Student, StudentPlan, StudentStatus, StudentTab, TeacherTab, TrialStatus, UploadedFileMeta, UserSession } from './types/portal';
+import { PracticePreviewRole, AuthGateIntent, HubTab, Student, StudentPlan, StudentStatus, StudentTab, TeacherTab, TrialStatus, UploadedFileMeta, UserSession, VerificationStatus } from './types/portal';
 import { StrandId } from './data/practiceSyllabus';
 import { supabase } from './lib/supabase';
 import { selectWithOptionalColumns } from './lib/supabase-schema';
-import { getLiveAccess, normalizePlan, normalizeTrialStatus, WORKSHEET_COMPLETION_POINTS } from './lib/studentProfile';
+import { getLiveAccess, normalizePlan, normalizeTrialStatus, normalizeVerificationStatus, StudentProfileDetailsInput, WORKSHEET_COMPLETION_POINTS } from './lib/studentProfile';
 import { normalizeExternalUrl } from './utils/formatters';
 import { POINTS_PER_CORRECT, PRACTICE_ACTION, formatPracticeDetails, summarizePractice } from './utils/practiceProgress';
 
@@ -50,6 +52,57 @@ interface AuthModalState {
   mode: 'signin' | 'signup';
   intent: AuthGateIntent;
   trialCourse?: string;
+}
+
+const PROFILE_SELECT_COLUMNS = 'id,role,status,full_name,first_name,last_name,username,email,verification_status,grade_level,notes,request_note,created_at,points,plan,trial_status';
+
+interface ProfileRow {
+  id?: string | null;
+  status?: string | null;
+  full_name?: string | null;
+  first_name?: string | null;
+  last_name?: string | null;
+  username?: string | null;
+  email?: string | null;
+  verification_status?: unknown;
+  grade_level?: string | null;
+  notes?: string | null;
+  request_note?: string | null;
+  created_at?: string | null;
+  points?: unknown;
+  plan?: unknown;
+  trial_status?: unknown;
+}
+
+function buildStudentFromProfile(
+  profile: ProfileRow,
+  fallback: { id: string; email?: string | null; fullName?: string | null; gradeLevel?: string | null; requestNote?: string | null },
+): Student {
+  const userEmail = fallback.email?.trim().toLowerCase();
+  const fullName = profile.full_name
+    || [profile.first_name, profile.last_name].filter(Boolean).join(' ')
+    || fallback.fullName
+    || (userEmail ? userEmail.split('@')[0] : 'Student');
+  const studentStatus = (profile.status || '').trim().toLowerCase();
+
+  return {
+    id: profile.id || fallback.id,
+    name: fullName,
+    firstName: profile.first_name || undefined,
+    lastName: profile.last_name || undefined,
+    username: profile.username || undefined,
+    email: profile.email || userEmail || '',
+    status: (studentStatus === 'rejected' ? 'rejected' : 'approved') as StudentStatus,
+    verificationStatus: normalizeVerificationStatus(profile.verification_status),
+    gradeLevel: profile.grade_level || fallback.gradeLevel || '',
+    notes: profile.notes ?? undefined,
+    requestNote: profile.request_note || fallback.requestNote || undefined,
+    enrolledCourseIds: [],
+    createdAt: profile.created_at || new Date().toISOString(),
+    points: Number(profile.points) || 0,
+    plan: normalizePlan(profile.plan),
+    trialStatus: normalizeTrialStatus(profile.trial_status),
+  };
 }
 
 export default function App() {
@@ -89,6 +142,10 @@ export default function App() {
     addMaterial,
     deleteMaterial,
     resetAllData,
+    requestVerification,
+    updateStudentProfile,
+    updateStudentVerificationStatus,
+    sendStudentPasswordReset,
   } = usePortalStore();
 
   const {
@@ -109,6 +166,7 @@ export default function App() {
   const [session, setSession] = useState<UserSession>(null);
   const [sessionStudentFallback, setSessionStudentFallback] = useState<Student | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [passwordRecovery, setPasswordRecovery] = useState(false);
 
   const [authMode, setAuthMode] = useState<'hub' | 'student-signin' | 'student-signup' | 'teacher'>('hub');
   const [hubTab, setHubTab] = useState<HubTab>('practice');
@@ -148,11 +206,12 @@ export default function App() {
       return;
     }
 
-    const { data: profile } = await selectWithOptionalColumns(
+    const { data: profile, error: restoreLookupError } = await selectWithOptionalColumns(
       'profiles',
-      'id,role,status,full_name,email,grade_level,notes,request_note,created_at,points,plan,trial_status',
+      PROFILE_SELECT_COLUMNS,
       (projection) => supabase.from('profiles').select(projection).eq('id', userId).maybeSingle(),
     );
+    console.log('[v0] restore profile lookup', { userId, userEmail, found: Boolean(profile), error: restoreLookupError?.message, code: restoreLookupError?.code });
 
     const isTeacher = userEmail === 'aa6993248@gmail.com' || profile?.role?.trim().toLowerCase() === 'teacher';
     if (isTeacher) {
@@ -178,22 +237,9 @@ export default function App() {
       return;
     }
 
-    const studentId = profile.id || userId;
-    setSessionStudentFallback({
-      id: studentId,
-      name: profile.full_name || (userEmail ? userEmail.split('@')[0] : 'Student'),
-      email: profile.email || userEmail || '',
-      status: (studentStatus === 'approved' ? 'approved' : 'pending') as StudentStatus,
-      gradeLevel: profile.grade_level || '',
-      notes: profile.notes,
-      requestNote: profile.request_note,
-      enrolledCourseIds: [],
-      createdAt: profile.created_at || new Date().toISOString(),
-      points: Number(profile.points) || 0,
-      plan: normalizePlan(profile.plan),
-      trialStatus: normalizeTrialStatus(profile.trial_status),
-    });
-    setSession({ role: 'student', studentId });
+    const studentRecord = buildStudentFromProfile(profile as ProfileRow, { id: userId, email: userEmail });
+    setSessionStudentFallback(studentRecord);
+    setSession({ role: 'student', studentId: studentRecord.id });
   }, []);
 
   useEffect(() => {
@@ -210,7 +256,8 @@ export default function App() {
       await loadAuthenticatedRole(data.session.user.id, data.session.user.email);
       if (active) setAuthLoading(false);
     };
-    const { data: authListener } = supabase.auth.onAuthStateChange((_event, authSession) => {
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, authSession) => {
+      if (event === 'PASSWORD_RECOVERY') setPasswordRecovery(true);
       window.setTimeout(() => {
         if (!active) return;
         if (authSession) void loadAuthenticatedRole(authSession.user.id, authSession.user.email).finally(() => setAuthLoading(false));
@@ -260,11 +307,12 @@ export default function App() {
     }
 
     const userEmail = data.user.email?.trim().toLowerCase();
-    const { data: profile } = await selectWithOptionalColumns(
+    const { data: profile, error: profileLookupError } = await selectWithOptionalColumns(
       'profiles',
-      'id,role,status,full_name,email,grade_level,notes,request_note,created_at,points,plan,trial_status',
+      PROFILE_SELECT_COLUMNS,
       (projection) => supabase.from('profiles').select(projection).eq('id', data.user.id).maybeSingle(),
     );
+    console.log('[v0] sign-in profile lookup', { userId: data.user.id, found: Boolean(profile), error: profileLookupError?.message, code: profileLookupError?.code });
 
     const isTeacher = userEmail === 'aa6993248@gmail.com' || profile?.role?.trim().toLowerCase() === 'teacher';
 
@@ -303,28 +351,20 @@ export default function App() {
       return { error: 'Your registration request could not be approved for current tutoring cohorts at this time. Please contact Abdullah (Lead Tutor) directly.' };
     }
 
-    const studentId = profile.id || data.user.id;
-    const studentRecord: Student = {
-      id: studentId,
-      name: profile.full_name || data.user.user_metadata?.full_name || (userEmail ? userEmail.split('@')[0] : 'Student'),
-      email: profile.email || userEmail || '',
-      status: (studentStatus === 'approved' ? 'approved' : 'pending') as StudentStatus,
-      gradeLevel: profile.grade_level || data.user.user_metadata?.grade_level || '',
-      notes: profile.notes,
-      requestNote: profile.request_note || data.user.user_metadata?.request_note,
-      enrolledCourseIds: [],
-      createdAt: profile.created_at || new Date().toISOString(),
-      points: Number(profile.points) || 0,
-      plan: normalizePlan(profile.plan),
-      trialStatus: normalizeTrialStatus(profile.trial_status),
-    };
+    const studentRecord = buildStudentFromProfile(profile as ProfileRow, {
+      id: data.user.id,
+      email: userEmail,
+      fullName: data.user.user_metadata?.full_name || null,
+      gradeLevel: data.user.user_metadata?.grade_level || null,
+      requestNote: data.user.user_metadata?.request_note || null,
+    });
     setSessionStudentFallback(studentRecord);
 
-    setSession({ role: 'student', studentId });
+    setSession({ role: 'student', studentId: studentRecord.id });
     setAuthLoading(false);
 
     if (studentStatus === 'approved') {
-      logActivity(studentId, 'Logged In', 'Student session started');
+      logActivity(studentRecord.id, 'Logged In', 'Student session started');
       const displayName = studentRecord.name;
       notify(`Welcome back, ${displayName.split(' ')[0]}!`);
     } else if (studentStatus === 'pending') {
@@ -356,7 +396,7 @@ export default function App() {
       const access = result.access;
       setSessionStudentFallback((prev) =>
         prev && prev.id.toLowerCase() === studentId.toLowerCase()
-          ? { ...prev, plan: access.plan, trialStatus: access.trialStatus, status: access.status }
+          ? { ...prev, plan: access.plan, trialStatus: access.trialStatus, status: access.status, verificationStatus: access.verificationStatus, username: access.username || prev.username }
           : prev,
       );
     }
@@ -368,9 +408,9 @@ export default function App() {
     void syncActiveStudentAccess(session.studentId);
   }, [session, hubTab, syncActiveStudentAccess]);
 
-  // Pending approval requests counter for teacher top bar
+  // Verification requests waiting on the teacher for the top bar badge
   const pendingRequestsCount = useMemo(() => {
-    return state.students.filter((student) => student.status.trim().toLowerCase() === 'pending').length;
+    return state.students.filter((student) => student.verificationStatus === 'pending').length;
   }, [state.students]);
 
   const practiceSummary = useMemo(
@@ -431,13 +471,7 @@ export default function App() {
     return result;
   }, [authModal?.intent, handleStudentLogin]);
 
-  const handleModalStudentRegister = useCallback(async (data: {
-    name: string;
-    email: string;
-    password: string;
-    gradeLevel: string;
-    requestNote?: string;
-  }) => {
+  const handleModalStudentRegister = useCallback(async (data: SignupDraft) => {
     const result = await registerStudent(data);
     if (result.success && !result.confirmationRequired) setAuthModal(null);
     return result;
@@ -608,6 +642,62 @@ export default function App() {
     }
   }, [session?.role, activeStudent?.status, activeStudent?.id, hubTab, studentTab, logActivity]);
 
+  const handleRequestVerification = useCallback(async () => {
+    if (!activeStudent) return;
+    const result = await requestVerification(activeStudent.id);
+    if (!result.success) {
+      notify(result.error || 'Unable to send your verification request.', 'error');
+      return;
+    }
+    if (result.status === 'pending') {
+      logActivity(activeStudent.id, 'Requested Verification', 'Student asked Abdullah to verify their account');
+      notify('Verification request sent. Abdullah will review it shortly.');
+    } else {
+      notify('Your account is already verified.');
+    }
+  }, [activeStudent, logActivity, notify, requestVerification]);
+
+  const handleUpdateStudentProfile = useCallback(async (studentId: string, details: StudentProfileDetailsInput) => {
+    const result = await updateStudentProfile(studentId, details);
+    if (result.success) notify('Student profile updated.');
+    else notify(result.error || 'Unable to update this student.', 'error');
+    return result;
+  }, [notify, updateStudentProfile]);
+
+  const handleUpdateStudentVerification = useCallback(async (studentId: string, status: VerificationStatus) => {
+    const result = await updateStudentVerificationStatus(studentId, status);
+    if (result.success) {
+      notify(status === 'verified' ? 'Student verified.' : 'Verification reset to unverified.');
+    } else {
+      notify(result.error || 'Unable to update verification status.', 'error');
+    }
+    return result;
+  }, [notify, updateStudentVerificationStatus]);
+
+  const handleSendStudentPasswordReset = useCallback(async (email: string) => {
+    const result = await sendStudentPasswordReset(email);
+    if (result.success) notify(`Password reset email sent to ${email}.`);
+    else notify(result.error || 'Unable to send the password reset email.', 'error');
+    return result;
+  }, [notify, sendStudentPasswordReset]);
+
+  const handlePasswordResetComplete = useCallback(() => {
+    setPasswordRecovery(false);
+    notify('Your password has been updated.');
+  }, [notify]);
+
+  const handlePasswordResetCancel = useCallback(async () => {
+    setPasswordRecovery(false);
+    try {
+      await supabase.auth.signOut();
+    } catch {
+      // The visitor can still sign in again from the hub.
+    }
+    setSession(null);
+    setSessionStudentFallback(null);
+    setAuthMode('hub');
+  }, []);
+
   const handleRefreshStudentApproval = useCallback(() => {
     if (!activeStudent) return;
     const status = activeStudent.status.trim().toLowerCase();
@@ -633,6 +723,15 @@ export default function App() {
           Restoring your secure session…
         </span>
       </main>
+    );
+  }
+
+  if (passwordRecovery) {
+    return (
+      <>
+        <ResetPasswordPage onComplete={handlePasswordResetComplete} onCancel={handlePasswordResetCancel} />
+        <ToastBanner message={toastMessage} type={toastType} onDismiss={() => setToastMessage(null)} />
+      </>
     );
   }
 
@@ -821,6 +920,7 @@ export default function App() {
               onUpgradePlan={() => {
                 void handleRequestPaidAccess();
               }}
+              onRequestVerification={handleRequestVerification}
             >
               {studentTab === 'dashboard' && (
                 <StudentDashboard
@@ -833,6 +933,7 @@ export default function App() {
                   onJoinLive={handleJoinLive}
                   onRequestTrial={handleRequestTrial}
                   onRequestPaidAccess={handleRequestPaidAccess}
+                  onRequestVerification={handleRequestVerification}
                 />
               )}
 
@@ -990,6 +1091,9 @@ export default function App() {
           onDeleteStudent={deleteStudent}
           onToggleEnrollment={toggleStudentEnrollment}
           onUpdateStudentAccess={updateStudentAccess}
+          onUpdateStudentProfile={handleUpdateStudentProfile}
+          onUpdateStudentVerification={handleUpdateStudentVerification}
+          onSendPasswordReset={handleSendStudentPasswordReset}
           onAddSession={addSession}
           onUpdateSession={updateSession}
           onDeleteSession={deleteSession}
@@ -1023,7 +1127,7 @@ export default function App() {
                 onClick={() => handleTeacherTabChange('students-enrollments')}
                 className="font-semibold text-teal-600 dark:text-teal-400 hover:underline"
               >
-                {pendingRequestsCount} pending approval request(s)
+                {pendingRequestsCount} pending verification request(s)
               </button>
             )}
             <span>Logged in as Abdullah (Lead Tutor)</span>
