@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
-import { Loader2, Lock, LogIn, LogOut, Moon, Sun } from 'lucide-react';
+import { Loader2, Lock, LogIn, LogOut } from 'lucide-react';
 import { HubTab, Student } from '../../types/portal';
 import { BrandMonogram } from '../BrandMonogram';
-import { useTheme } from '../../hooks/useTheme';
 
 interface HubNavProps {
   activeTab: HubTab;
@@ -33,7 +32,6 @@ export const HubNav: React.FC<HubNavProps> = ({
   onSignIn,
   onSignOut,
 }) => {
-  const { theme, toggleTheme } = useTheme();
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState(false);
 
@@ -126,20 +124,6 @@ export const HubNav: React.FC<HubNavProps> = ({
 
         {/* Right Controls */}
         <div className="flex shrink-0 items-center gap-2 sm:gap-3">
-          <button
-            type="button"
-            onClick={toggleTheme}
-            aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-            title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors shadow-2xs"
-          >
-            {theme === 'dark' ? (
-              <Sun className="h-4 w-4 text-indigo-300" aria-hidden="true" />
-            ) : (
-              <Moon className="h-4 w-4 text-slate-600" aria-hidden="true" />
-            )}
-          </button>
-
           {isSignedIn ? (
             <>
               <div

@@ -1,4 +1,4 @@
-import { BIOMES, BIOME_LOOKUP, Biome } from './biomes';
+import { AvailableBiome, BIOMES, BIOME_LOOKUP, Biome } from './biomes';
 import { PRACTICE_TOPICS, PracticeQuestion, PracticeTopic, StrandId } from './practiceSyllabus';
 import { getLevelQuestions } from './practiceLevelQuestions';
 
@@ -122,84 +122,150 @@ export interface PathNode {
   caption?: string;
 }
 
-export interface PracticePath {
-  biome: Biome;
+export interface BiomePath {
+  biome: AvailableBiome;
   nodes: PathNode[];
   cleared: number;
   totalReleased: number;
+  totalLevels: number;
+  /** Teacher has opened this biome to students. */
+  isAvailable: boolean;
+  /** Shown in the scroll flow but frosted and non-interactive: not opened yet, nothing cleared. */
+  locked: boolean;
+  /** Guest preview only: the biome is open, but playing it needs an account. */
+  guestLocked: boolean;
+}
+
+export interface PracticePath {
+  biomes: BiomePath[];
+  /** First released level of the first available biome — the guest "Try it" level. */
+  trialLevelId: string | null;
+  /** First released level a signed-in student can play right now. */
+  currentLevelId: string | null;
+  availableBiomeCount: number;
+  releasedLevelCount: number;
 }
 
 /**
- * Builds the single continuous path for the biome the student is currently working through.
- * Only the active biome is returned — future biomes are never leaked below the fade.
+ * Builds every biome as one continuous scroll path. Unavailable biomes stay in the flow
+ * with a locked flag so the map can frost them instead of hiding them, and biomes a
+ * student has already cleared always stay visible.
  */
 export function buildPracticePath(
   levels: PracticeLevel[],
   records: Record<string, LevelRecordLite>,
-  options: { isGuest: boolean; now?: Date },
-): PracticePath | null {
+  options: { isGuest: boolean; availability: Record<string, boolean>; now?: Date },
+): PracticePath {
   const now = options.now ?? new Date();
   const queue = orderLevels(levels);
-  if (queue.length === 0) return null;
 
-  const released = queue.filter((level) => isLevelReleased(level, now));
-  const current = released.find((level) => !records[level.id]?.completed) ?? null;
-  const anchor = current ?? released[released.length - 1] ?? queue[0];
-  const activeBiomeId = anchor.biomeId;
-  const biome = BIOME_LOOKUP[activeBiomeId] ?? BIOMES[0];
-  const biomeLevels = queue.filter((level) => level.biomeId === activeBiomeId);
-  const releasedInBiome = biomeLevels.filter((level) => isLevelReleased(level, now));
-  const cleared = biomeLevels.filter((level) => records[level.id]?.completed).length;
+  const byBiome = (biomeId: string) => queue.filter((level) => level.biomeId === biomeId);
+  const isReleased = (level: PracticeLevel) => isLevelReleased(level, now);
+  const isCleared = (level: PracticeLevel) => Boolean(records[level.id]?.completed);
 
-  if (options.isGuest) {
-    const trial = released[0] ?? null;
-    const nodes: PathNode[] = [];
-    if (trial && trial.biomeId === activeBiomeId) {
-      const record = records[trial.id];
-      nodes.push({
-        level: trial,
-        state: record?.completed ? 'completed' : 'active',
-        stars: record?.stars ?? 0,
-      });
-      const nextInBiome = biomeLevels[biomeLevels.indexOf(biomeLevels.find((l) => l.id === trial.id) ?? trial) + 1];
-      if (nextInBiome) {
-        nodes.push({ level: nextInBiome, state: 'guest-gate', stars: 0, caption: 'Sign in to continue' });
+  const firstAvailableBiome = BIOMES.find((biome) => options.availability[biome.id]) ?? null;
+  const trialLevelId = firstAvailableBiome
+    ? byBiome(firstAvailableBiome.id).find(isReleased)?.id ?? null
+    : null;
+
+  let currentLevelId: string | null = null;
+
+  const biomes: BiomePath[] = BIOMES.map((biome) => {
+    const group = byBiome(biome.id);
+    const isAvailable = Boolean(options.availability[biome.id]);
+    const cleared = group.filter(isCleared).length;
+    const totalReleased = group.filter(isReleased).length;
+    const view: AvailableBiome = { ...biome, isAvailable };
+    const base = {
+      biome: view,
+      cleared,
+      totalReleased,
+      totalLevels: group.length,
+      isAvailable,
+    };
+
+    if (options.isGuest) {
+      if (!isAvailable) {
+        return {
+          ...base,
+          nodes: group.map((level) => ({ level, state: 'locked' as const, stars: 0 })),
+          locked: true,
+          guestLocked: false,
+        };
       }
+      if (!firstAvailableBiome || biome.id !== firstAvailableBiome.id) {
+        return {
+          ...base,
+          nodes: group.map((level) => ({ level, state: 'locked' as const, stars: 0 })),
+          locked: false,
+          guestLocked: true,
+        };
+      }
+
+      const nodes: PathNode[] = [];
+      let gatePlaced = false;
+      for (const level of group) {
+        if (!isReleased(level)) {
+          nodes.push({ level, state: 'coming-soon', stars: 0, caption: comingSoonLabel(level, now) });
+          break;
+        }
+        if (!trialLevelId) {
+          nodes.push({ level, state: 'locked', stars: 0 });
+          continue;
+        }
+        if (level.id === trialLevelId) {
+          nodes.push({ level, state: 'active', stars: 0 });
+          continue;
+        }
+        if (!gatePlaced) {
+          nodes.push({ level, state: 'guest-gate', stars: 0, caption: 'Sign in to continue' });
+          gatePlaced = true;
+          continue;
+        }
+        nodes.push({ level, state: 'locked', stars: 0 });
+      }
+      return { ...base, nodes, locked: false, guestLocked: false };
     }
-    return { biome, nodes, cleared, totalReleased: releasedInBiome.length };
-  }
 
-  const nodes: PathNode[] = [];
-  let waitingForRelease = false;
+    const locked = !isAvailable && cleared === 0;
+    if (locked) {
+      return {
+        ...base,
+        nodes: group.map((level) => ({ level, state: 'locked' as const, stars: 0 })),
+        locked: true,
+        guestLocked: false,
+      };
+    }
 
-  for (const level of biomeLevels) {
-    if (waitingForRelease) break;
-    const record = records[level.id];
-    if (!isLevelReleased(level, now)) {
-      nodes.push({ level, state: 'coming-soon', stars: 0, caption: comingSoonLabel(level, now) });
-      waitingForRelease = true;
-    } else if (record?.completed) {
-      nodes.push({ level, state: 'completed', stars: record.stars });
-    } else if (current && level.id === current.id) {
-      nodes.push({ level, state: 'active', stars: 0 });
-    } else {
+    const nodes: PathNode[] = [];
+    for (const level of group) {
+      const record = records[level.id];
+      if (record?.completed) {
+        nodes.push({ level, state: 'completed', stars: record.stars });
+        continue;
+      }
+      if (!isReleased(level)) {
+        nodes.push({ level, state: 'coming-soon', stars: 0, caption: comingSoonLabel(level, now) });
+        break;
+      }
+      if (isAvailable && !currentLevelId) {
+        currentLevelId = level.id;
+        nodes.push({ level, state: 'active', stars: 0 });
+        continue;
+      }
       nodes.push({ level, state: 'locked', stars: 0 });
     }
-  }
+    return { ...base, nodes, locked: false, guestLocked: false };
+  });
 
-  if (!waitingForRelease) {
-    const nextInQueue = queue[queue.indexOf(biomeLevels[biomeLevels.length - 1]) + 1];
-    if (nextInQueue && !isLevelReleased(nextInQueue, now)) {
-      nodes.push({
-        level: nextInQueue,
-        state: 'coming-soon',
-        stars: 0,
-        caption: comingSoonLabel(nextInQueue, now),
-      });
-    }
-  }
-
-  return { biome, nodes, cleared, totalReleased: releasedInBiome.length };
+  const openBiomes = biomes.filter((entry) => entry.isAvailable);
+  return {
+    biomes,
+    trialLevelId,
+    currentLevelId,
+    availableBiomeCount: openBiomes.filter((entry) => entry.totalReleased > 0).length,
+    releasedLevelCount: openBiomes.reduce((sum, entry) => sum + entry.totalReleased, 0),
+  };
 }
 
 /** Row shape mirrored by public.practice_levels in Supabase. */

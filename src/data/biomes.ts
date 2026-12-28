@@ -69,6 +69,29 @@ export const BIOME_LOOKUP: Record<string, Biome> = Object.fromEntries(
   BIOMES.map((biome) => [biome.id, biome]),
 );
 
+export type BiomeAvailability = Record<StrandId, boolean>;
+
+/** Fallback used before the `biomes` table answers: only the first biome is open. */
+export const DEFAULT_BIOME_AVAILABILITY: BiomeAvailability = {
+  number: true,
+  algebra: false,
+  coordinate: false,
+  geometry: false,
+  mensuration: false,
+  trigonometry: false,
+  transformations: false,
+  probability: false,
+  statistics: false,
+};
+
+export interface AvailableBiome extends Biome {
+  isAvailable: boolean;
+}
+
+export function withBiomeAvailability(availability: Partial<Record<string, boolean>>): AvailableBiome[] {
+  return BIOMES.map((biome) => ({ ...biome, isAvailable: Boolean(availability[biome.id]) }));
+}
+
 export function topicsForBiome(biomeId: StrandId) {
   return PRACTICE_TOPICS.filter((topic) => topic.strandId === biomeId);
 }

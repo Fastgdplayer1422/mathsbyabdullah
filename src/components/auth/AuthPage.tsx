@@ -6,15 +6,12 @@ import {
   Loader2,
   Lock,
   Mail,
-  Moon,
   ShieldCheck,
-  Sun,
   User,
 } from 'lucide-react';
 import { PortalState } from '../../types/portal';
 import { validateStudentEmail } from '../../utils/formatters';
 import { BrandMonogram } from '../BrandMonogram';
-import { useTheme } from '../../hooks/useTheme';
 
 interface AuthPageProps {
   state: PortalState;
@@ -39,7 +36,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   onStudentRegister,
   onTeacherLogin,
 }) => {
-  const { theme, toggleTheme } = useTheme();
   const [authRole, setAuthRole] = useState<'student' | 'teacher'>(
     initialMode === 'teacher' ? 'teacher' : 'student'
   );
@@ -186,19 +182,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               <span>← Back to Home</span>
             </button>
           ) : <div />}
-
-          <button
-            type="button"
-            onClick={toggleTheme}
-            aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
-          >
-            {theme === 'dark' ? (
-              <Sun className="h-4 w-4 text-indigo-300" aria-hidden="true" />
-            ) : (
-              <Moon className="h-4 w-4 text-slate-600" aria-hidden="true" />
-            )}
-          </button>
         </div>
 
         {/* Brand Lockup with MA Monogram */}

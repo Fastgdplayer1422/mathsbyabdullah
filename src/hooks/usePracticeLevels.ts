@@ -6,62 +6,37 @@ import {
   SEED_LEVEL_IDS,
   levelToRow,
   mergeLevels,
+  orderLevels,
 } from '../data/practiceLevels';
 
-const LOCAL_CACHE_KEY = 'mba-practice-levels-v1';
-
-export type LevelsSyncState = 'loading' | 'cloud' | 'local';
-
-function readLocalRows(): PracticeLevelRow[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = window.localStorage.getItem(LOCAL_CACHE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as PracticeLevelRow[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeLocalRows(rows: PracticeLevelRow[]) {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(LOCAL_CACHE_KEY, JSON.stringify(rows));
-  } catch {
-    // Cache writes are best effort; the in-memory store stays authoritative for this session.
-  }
-}
+export type LevelsSyncState = 'loading' | 'cloud' | 'error';
 
 /**
- * Teacher-managed practice levels. Rows live in public.practice_levels and override the
- * built-in question sets by id; a local cache keeps the editor usable if the table or
- * network is unavailable.
+ * Teacher-managed practice levels backed by public.practice_levels. Rows override the
+ * built-in question sets by id; the built-in sets only fill in until the first fetch lands.
  */
 export function usePracticeLevels() {
-  const [rows, setRows] = useState<PracticeLevelRow[]>(() => readLocalRows());
+  const [rows, setRows] = useState<PracticeLevelRow[]>([]);
   const [sync, setSync] = useState<LevelsSyncState>('loading');
 
-  useEffect(() => {
-    let active = true;
-    const load = async () => {
-      try {
-        const { data, error } = await supabase.from('practice_levels').select('*');
-        if (error) throw error;
-        if (!active) return;
-        const fetched = (Array.isArray(data) ? data : []) as PracticeLevelRow[];
-        setRows(fetched);
-        writeLocalRows(fetched);
-        setSync('cloud');
-      } catch {
-        if (active) setSync('local');
-      }
-    };
-    void load();
-    return () => {
-      active = false;
-    };
+  const reload = useCallback(async (): Promise<boolean> => {
+    setSync('loading');
+    try {
+      const { data, error } = await supabase.from('practice_levels').select('*');
+      if (error) throw error;
+      setRows(Array.isArray(data) ? (data as PracticeLevelRow[]) : []);
+      setSync('cloud');
+      return true;
+    } catch (error) {
+      console.warn('[usePracticeLevels] Unable to load practice levels from Supabase:', error);
+      setSync('error');
+      return false;
+    }
   }, []);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
 
   const levels = useMemo(() => {
     try {
@@ -73,52 +48,80 @@ export function usePracticeLevels() {
     }
   }, [rows]);
 
-  const upsertRow = useCallback(async (row: PracticeLevelRow): Promise<boolean> => {
+  const applyRows = useCallback((incoming: PracticeLevelRow[]) => {
+    if (incoming.length === 0) return;
     setRows((prev) => {
-      const next = prev.filter((item) => item.id !== row.id);
-      next.push(row);
-      writeLocalRows(next);
-      return next;
+      const next = prev.filter((item) => !incoming.some((row) => row.id === item.id));
+      return [...next, ...incoming];
     });
-    try {
-      const { error } = await supabase.from('practice_levels').upsert(row, { onConflict: 'id' });
-      if (error) throw error;
-      setSync('cloud');
-      return true;
-    } catch {
-      setSync('local');
-      return false;
-    }
   }, []);
+
+  const upsertRows = useCallback(
+    async (payload: PracticeLevelRow[]): Promise<boolean> => {
+      try {
+        const { error } = await supabase.from('practice_levels').upsert(payload, { onConflict: 'id' });
+        if (error) throw error;
+        applyRows(payload);
+        setSync('cloud');
+        return true;
+      } catch (error) {
+        console.warn('[usePracticeLevels] Unable to save practice level to Supabase:', error);
+        setSync('error');
+        return false;
+      }
+    },
+    [applyRows],
+  );
 
   const saveLevel = useCallback(
     async (level: PracticeLevel): Promise<{ remote: boolean }> => {
-      const remote = await upsertRow(levelToRow(level));
+      const remote = await upsertRows([levelToRow(level)]);
       return { remote };
     },
-    [upsertRow],
+    [upsertRows],
   );
 
   const deleteLevel = useCallback(
-    async (level: PracticeLevel): Promise<void> => {
+    async (level: PracticeLevel): Promise<boolean> => {
       if (SEED_LEVEL_IDS.has(level.id)) {
-        await upsertRow(levelToRow(level, true));
-        return;
+        return upsertRows([levelToRow(level, true)]);
       }
-      setRows((prev) => {
-        const next = prev.filter((item) => item.id !== level.id);
-        writeLocalRows(next);
-        return next;
-      });
       try {
         const { error } = await supabase.from('practice_levels').delete().eq('id', level.id);
         if (error) throw error;
+        setRows((prev) => prev.filter((item) => item.id !== level.id));
         setSync('cloud');
-      } catch {
-        setSync('local');
+        return true;
+      } catch (error) {
+        console.warn('[usePracticeLevels] Unable to delete practice level from Supabase:', error);
+        setSync('error');
+        return false;
       }
     },
-    [upsertRow],
+    [upsertRows],
+  );
+
+  const moveLevel = useCallback(
+    async (level: PracticeLevel, direction: -1 | 1): Promise<boolean> => {
+      const siblings = orderLevels(levels.filter((item) => item.biomeId === level.biomeId));
+      const from = siblings.findIndex((item) => item.id === level.id);
+      const to = from + direction;
+      if (from < 0 || to < 0 || to >= siblings.length) return false;
+
+      const reordered = [...siblings];
+      [reordered[from], reordered[to]] = [reordered[to], reordered[from]];
+
+      const payload: PracticeLevelRow[] = [];
+      reordered.forEach((item, index) => {
+        const sortOrder = index + 1;
+        if (sortOrder !== siblings[index].sortOrder) {
+          payload.push(levelToRow({ ...item, sortOrder }));
+        }
+      });
+      if (payload.length === 0) return true;
+      return upsertRows(payload);
+    },
+    [levels, upsertRows],
   );
 
   return {
@@ -127,6 +130,8 @@ export function usePracticeLevels() {
     loading: sync === 'loading',
     saveLevel,
     deleteLevel,
+    moveLevel,
+    reload,
   };
 }
 

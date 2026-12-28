@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
-import { Loader2, LogOut, Moon, Sun } from 'lucide-react';
+import { Loader2, LogOut } from 'lucide-react';
 import { RoleMode, Student, StudentTab, TeacherTab } from '../types/portal';
 import { BrandMonogram } from './BrandMonogram';
-import { useTheme } from '../hooks/useTheme';
 
 interface TopNavProps {
   role: RoleMode;
@@ -41,7 +40,6 @@ export const TopNav: React.FC<TopNavProps> = ({
   pendingRequestsCount = 0,
   onSignOut,
 }) => {
-  const { theme, toggleTheme } = useTheme();
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState(false);
 
@@ -137,23 +135,8 @@ export const TopNav: React.FC<TopNavProps> = ({
               })}
         </nav>
 
-        {/* Right: Theme Toggle + User Profile Badge + Sign Out Button */}
+        {/* Right: User Profile Badge + Sign Out Button */}
         <div className="flex shrink-0 items-center gap-2.5 sm:gap-3">
-          {/* Theme Toggle Button */}
-          <button
-            type="button"
-            onClick={toggleTheme}
-            aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-            title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors shadow-2xs"
-          >
-            {theme === 'dark' ? (
-              <Sun className="h-4 w-4 text-indigo-300" aria-hidden="true" />
-            ) : (
-              <Moon className="h-4 w-4 text-slate-600" aria-hidden="true" />
-            )}
-          </button>
-
           {/* Profile Badge */}
           <div
             className="flex items-center gap-2 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 py-1 pl-1.5 pr-3 shrink-0"
