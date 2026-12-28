@@ -10,24 +10,14 @@
 
 @layer base {
   html {
-    color-scheme: light;
-    transition: background-color 0.2s ease, color 0.2s ease;
-  }
-
-  html.dark {
     color-scheme: dark;
+    background-color: #070B14;
   }
 
   body {
     font-family: var(--font-sans);
-    background-color: #F8FAFC;
-    color: #0F172A;
-    transition: background-color 220ms ease, color 220ms ease;
-  }
-
-  .dark body {
-    background-color: #0B0F17;
-    color: #F8FAFC;
+    background-color: #070B14;
+    color: #F1F5F9;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -37,6 +27,41 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+@keyframes level-star-pop {
+  0% {
+    transform: scale(0.4) rotate(-12deg);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.18) rotate(4deg);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+    opacity: 1;
+  }
+}
+
+.level-star {
+  animation: level-star-pop 560ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+@keyframes level-node-ping {
+  0% {
+    transform: scale(1);
+    opacity: 0.75;
+  }
+  80%,
+  100% {
+    transform: scale(1.55);
+    opacity: 0;
+  }
+}
+
+.level-node-ping {
+  animation: level-node-ping 2.4s cubic-bezier(0, 0, 0.2, 1) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

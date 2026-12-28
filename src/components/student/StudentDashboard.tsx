@@ -8,7 +8,10 @@ import {
   FileText,
   Download,
   Image as ImageIcon,
+  Lock,
+  Loader2,
   Radio,
+  ShieldCheck,
   UserX,
   Video,
   VideoOff,
@@ -20,6 +23,8 @@ import {
   formatWeeklySlots,
 } from '../../utils/formatters';
 import { downloadDataUrl, formatFileSize } from '../../utils/fileHelpers';
+import { getLiveAccess } from '../../lib/studentProfile';
+import { VerifiedBadge } from '../VerifiedBadge';
 
 interface StudentDashboardProps {
   state: PortalState;
@@ -28,6 +33,10 @@ interface StudentDashboardProps {
   onSelectCourseForSchedule: (courseId: string) => void;
   onLogActivity: (studentId: string, action: string, details?: string) => void;
   onSwitchToTeacher: () => void;
+  onJoinLive: (detail?: string) => void;
+  onRequestTrial: (courseTitle?: string) => void;
+  onRequestPaidAccess: () => void;
+  onRequestVerification?: () => Promise<void>;
 }
 
 const ACCENT_STYLES: Record<
@@ -61,8 +70,28 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   onSelectCourseForSchedule,
   onLogActivity,
   onSwitchToTeacher,
+  onJoinLive,
+  onRequestTrial,
+  onRequestPaidAccess,
+  onRequestVerification,
 }) => {
   const [materialFilter, setMaterialFilter] = useState<'all' | MaterialType>('all');
+  const [requestingVerification, setRequestingVerification] = useState(false);
+
+  const handleRequestVerification = async () => {
+    if (!onRequestVerification || requestingVerification) return;
+    setRequestingVerification(true);
+    try {
+      await onRequestVerification();
+    } finally {
+      setRequestingVerification(false);
+    }
+  };
+  const liveAccess = useMemo(
+    () => getLiveAccess({ plan: activeStudent?.plan, trialStatus: activeStudent?.trialStatus }),
+    [activeStudent?.plan, activeStudent?.trialStatus],
+  );
+  const canJoinLive = liveAccess.canJoin;
 
   // Strict filtering by enrolled courses
   const enrolledCourseIds = activeStudent?.enrolledCourseIds ?? [];
@@ -163,7 +192,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   }, [enrolledCourses]);
 
   const meetingUrl = state.meetingUrl || state.liveHero?.meetingUrl || '';
-  const hasMeetingLink = Boolean(meetingUrl && meetingUrl.trim().length > 0);
+  const hasMeetingLink = canJoinLive && Boolean(meetingUrl && meetingUrl.trim().length > 0);
   const firstName = activeStudent.name.split(' ')[0];
 
   return (
@@ -174,9 +203,19 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           <p className="text-xs font-medium tracking-wide text-slate-500 dark:text-slate-400 tabular-nums">
             {activeStudent.gradeLevel} · Today
           </p>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 sm:text-3xl text-balance">
-            Hi {firstName} — here&apos;s your learning overview
-          </h1>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 sm:text-3xl text-balance">
+              Hi {firstName} — here&apos;s your learning overview
+            </h1>
+            {activeStudent.verificationStatus === 'verified' ? (
+              <VerifiedBadge status="verified" />
+            ) : activeStudent.verificationStatus === 'pending' ? (
+              <VerifiedBadge status="pending" />
+            ) : null}
+          </div>
+          {activeStudent.username && (
+            <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">@{activeStudent.username}</p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
@@ -219,6 +258,32 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
           </a>
         </div>
       </section>
+
+      {activeStudent.verificationStatus === 'unverified' && onRequestVerification && (
+        <section
+          aria-label="Account verification"
+          className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 sm:flex-row sm:items-center sm:justify-between sm:p-5"
+        >
+          <div className="flex items-start gap-3">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300">
+              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+            </span>
+            <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400 text-pretty">
+              <span className="font-semibold text-slate-900 dark:text-slate-100">Your account is not verified yet.</span>{' '}
+              Request verification so Abdullah can add a Verified checkmark to your profile.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => { void handleRequestVerification(); }}
+            disabled={requestingVerification}
+            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-800 transition-colors hover:border-indigo-500/50 hover:text-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:cursor-wait disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:text-white"
+          >
+            {requestingVerification && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+            <span>{requestingVerification ? 'Sending request...' : 'Request Verification'}</span>
+          </button>
+        </section>
+      )}
 
       {/* Next Live Class Hero Banner: Sleek Slate/Indigo with Teal accents */}
       {calculatedNext ? (
@@ -270,39 +335,74 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
             </div>
 
             <div className="flex shrink-0 flex-col items-start gap-2 lg:items-end">
-              {hasMeetingLink ? (
-                <a
-                  href={meetingUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={() =>
-                    onLogActivity(
-                      activeStudent.id,
-                      'Clicked Join Live Class',
-                      `${calculatedNext.course.title} · ${calculatedNext.course.batchName}`
-                    )
-                  }
-                  className="inline-flex items-center gap-2.5 rounded-full bg-indigo-600 px-6 py-3.5 text-sm font-semibold text-white transition-all duration-150 hover:bg-indigo-500 active:scale-[0.99] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 shadow-md"
-                >
-                  <Video className="h-4 w-4 text-teal-300" aria-hidden="true" />
-                  <span>Join Live Session</span>
-                  <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
-                </a>
+              {canJoinLive ? (
+                <>
+                  {hasMeetingLink ? (
+                    <button
+                      type="button"
+                      onClick={() => onJoinLive(`${calculatedNext.course.title} · ${calculatedNext.course.batchName}`)}
+                      className="inline-flex items-center gap-2.5 rounded-full bg-indigo-600 px-6 py-3.5 text-sm font-semibold text-white transition-all duration-150 hover:bg-indigo-500 active:scale-[0.99] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 shadow-md"
+                    >
+                      <Video className="h-4 w-4 text-teal-300" aria-hidden="true" />
+                      <span>Join Live Session</span>
+                      <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled
+                      className="inline-flex cursor-not-allowed items-center gap-2.5 rounded-full bg-slate-800 px-6 py-3.5 text-sm font-semibold text-slate-400 whitespace-nowrap shrink-0 border border-slate-700"
+                    >
+                      <VideoOff className="h-4 w-4" aria-hidden="true" />
+                      <span>Link not posted yet</span>
+                    </button>
+                  )}
+                  <p className="text-xs font-medium text-slate-400">
+                    {hasMeetingLink
+                      ? 'Opens permanent video classroom in a new tab'
+                      : 'Your tutor will save the classroom meeting link shortly'}
+                  </p>
+                </>
+              ) : liveAccess.needsTrialRequest ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onRequestTrial(calculatedNext.course.title)}
+                    className="inline-flex items-center gap-2.5 rounded-full bg-indigo-600 px-6 py-3.5 text-sm font-semibold text-white transition-all duration-150 hover:bg-indigo-500 active:scale-[0.99] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 shadow-md"
+                  >
+                    <Lock className="h-4 w-4 text-teal-300" aria-hidden="true" />
+                    <span>{liveAccess.joinLabel}</span>
+                    <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                  <p className="text-xs font-medium text-slate-400">
+                    Live class joining unlocks once your free trial is approved
+                  </p>
+                </>
               ) : (
-                <button
-                  type="button"
-                  disabled
-                  className="inline-flex cursor-not-allowed items-center gap-2.5 rounded-full bg-slate-800 px-6 py-3.5 text-sm font-semibold text-slate-400 whitespace-nowrap shrink-0 border border-slate-700"
-                >
-                  <VideoOff className="h-4 w-4" aria-hidden="true" />
-                  <span>Link not posted yet</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled
+                    className="inline-flex cursor-not-allowed items-center gap-2.5 rounded-full bg-slate-800 px-6 py-3.5 text-sm font-semibold text-slate-400 whitespace-nowrap shrink-0 border border-slate-700"
+                  >
+                    <Lock className="h-4 w-4" aria-hidden="true" />
+                    <span>{liveAccess.joinLabel}</span>
+                  </button>
+                  {liveAccess.state === 'trial-used' ? (
+                    <button
+                      type="button"
+                      onClick={onRequestPaidAccess}
+                      className="text-xs font-semibold text-teal-300 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                    >
+                      Request paid access
+                    </button>
+                  ) : (
+                    <p className="text-xs font-medium text-slate-400">
+                      Joining unlocks once Abdullah approves your free trial
+                    </p>
+                  )}
+                </>
               )}
-              <p className="text-xs font-medium text-slate-400">
-                {hasMeetingLink
-                  ? 'Opens permanent video classroom in a new tab'
-                  : 'Your tutor will save the classroom meeting link shortly'}
-              </p>
             </div>
           </div>
         </section>

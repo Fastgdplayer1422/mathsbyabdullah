@@ -1,14 +1,24 @@
 export type RoleMode = 'student' | 'teacher';
 
 export type StudentTab = 'dashboard' | 'schedule' | 'assignments' | 'photo-to-pdf';
+
+export type HubTab = 'practice' | 'live' | 'progress';
+
+export type AuthGateIntent = 'general' | 'progress' | 'save-progress' | 'continue' | 'trial' | 'live';
 export type TeacherTab =
   | 'live-controller'
   | 'schedule-manager'
   | 'content-manager'
   | 'courses-manager'
-  | 'students-enrollments';
+  | 'students-enrollments'
+  | 'levels-manager';
 
 export type StudentStatus = 'pending' | 'approved' | 'rejected';
+export type VerificationStatus = 'unverified' | 'pending' | 'verified';
+/** Teacher-side preview of the practice path as a visitor, a free student or a full student. */
+export type PracticePreviewRole = 'guest' | 'free' | 'signed-in';
+export type StudentPlan = 'free' | 'paid';
+export type TrialStatus = 'available' | 'pending' | 'approved' | 'used';
 export type SessionStatus = 'Live' | 'Upcoming' | 'Completed';
 export type AssignmentStatus = 'Pending' | 'Submitted' | 'Graded';
 export type MaterialType = 'recording' | 'notes';
@@ -25,13 +35,20 @@ export interface UploadedFileMeta {
 export interface Student {
   id: string;
   name: string;
+  firstName?: string;
+  lastName?: string;
+  username?: string;
   email: string;
   status: StudentStatus;
+  verificationStatus: VerificationStatus;
   gradeLevel: string; // e.g., "Year 11 / IGCSE", "AS Level", "Grade 10"
   notes?: string;
   requestNote?: string; // Note from student during registration
   enrolledCourseIds: string[];
   createdAt: string;
+  points: number;
+  plan: StudentPlan;
+  trialStatus: TrialStatus;
 }
 
 export interface StudentActivityLog {

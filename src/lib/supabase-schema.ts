@@ -4,7 +4,7 @@ type QueryBuilder = (columns: string) => PromiseLike<{ data: any; error: any }>;
 type WriteBuilder = (payload: WritePayload) => PromiseLike<WriteResult>;
 
 const optionalColumns: Record<string, ReadonlySet<string>> = {
-  profiles: new Set(['full_name', 'email', 'grade_level', 'notes', 'request_note', 'created_at']),
+  profiles: new Set(['full_name', 'first_name', 'last_name', 'username', 'email', 'grade_level', 'notes', 'request_note', 'created_at', 'points', 'plan', 'trial_status', 'verification_status']),
   courses: new Set(['description', 'schedule_cadence', 'classes_per_week', 'weekly_slots']),
   materials: new Set(['meta_info', 'url', 'storage_path', 'file_name', 'file_size', 'file_type', 'file_url']),
   submissions: new Set([
@@ -28,7 +28,7 @@ function getMissingColumn(error: unknown) {
   const record = error && typeof error === 'object' ? error as { message?: unknown; details?: unknown; hint?: unknown } : undefined;
   const text = [record?.message, record?.details, record?.hint].filter((value): value is string => typeof value === 'string').join(' ');
   return text.match(/Could not find the ['\"]([a-zA-Z_][a-zA-Z0-9_]*)['\"] column/i)?.[1]
-    ?? text.match(/column ['\"]?([a-zA-Z_][a-zA-Z0-9_]*)['\"]? does not exist/i)?.[1]
+    ?? text.match(/column ['\"]?(?:[a-zA-Z_][a-zA-Z0-9_]*\.)?([a-zA-Z_][a-zA-Z0-9_]*)['\"]? does not exist/i)?.[1]
     ?? null;
 }
 

@@ -1,9 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { EMPTY_PORTAL_DATA, DEFAULT_TEACHER_CREDENTIALS } from '../data/defaultPortalData';
-import { Assignment, Course, LiveSessionHero, PortalState, ScheduleSession, Student, StudentActivityLog, StudentStatus, StudyMaterial, UploadedFileMeta } from '../types/portal';
+import { Assignment, Course, LiveSessionHero, PortalState, ScheduleSession, Student, StudentActivityLog, StudentStatus, StudyMaterial, UploadedFileMeta, VerificationStatus } from '../types/portal';
 import { normalizeExternalUrl } from '../utils/formatters';
 import { createIsolatedAuthClient, supabase } from '../lib/supabase';
 import { selectWithOptionalColumns, writeWithOptionalColumns } from '../lib/supabase-schema';
+import {
+  addUserPoints,
+  fetchFreshProfileAccess,
+  normalizePlan,
+  normalizeTrialStatus,
+  normalizeVerificationStatus,
+  ProfileAccessUpdate,
+  requestFreeTrialRpc,
+  requestVerificationRpc,
+  sendPasswordResetEmail,
+  StudentProfileDetailsInput,
+  updateProfileAccess,
+  updateStudentProfileDetails,
+  updateStudentVerification,
+  validateUsername,
+} from '../lib/studentProfile';
 
 const sortSessions = (items: ScheduleSession[]) => [...items].sort((a, b) => `${a.date}T${a.startTime}`.localeCompare(`${b.date}T${b.startTime}`));
 const id = () => crypto.randomUUID();
@@ -233,7 +249,7 @@ async function loadProfilesQuery() {
   try {
     const { data, error } = await selectWithOptionalColumns(
       'profiles',
-      'id,full_name,email,role,status,grade_level,notes,request_note,created_at',
+      'id,full_name,first_name,last_name,username,email,role,status,grade_level,notes,request_note,created_at,points,plan,trial_status,verification_status',
       (projection) => supabase.from('profiles').select(projection),
     );
     const rows = error ? [] : data ?? [];
@@ -286,11 +302,11 @@ async function loadPortalState(): Promise<{ state: PortalState; errors: string[]
     authenticated ? loadProfilesQuery() : Promise.resolve({ data: [], error: undefined, debug: { rowCount: null, sample: [], errors: [] } satisfies ProfileQueryDebug }),
     loadQuery('courses', supabase.from('courses').select('*'), []),
     authenticated ? loadQuery('enrollments', supabase.from('enrollments').select('student_id,course_id'), []) : Promise.resolve({ data: [], error: undefined }),
-    authenticated ? loadQuery('app_settings', selectWithOptionalColumns(
+    loadQuery('app_settings', selectWithOptionalColumns(
       'app_settings',
       'meeting_link,live_hero',
       (projection) => supabase.from('app_settings').select(projection).eq('id', 1).maybeSingle(),
-    ), null) : Promise.resolve({ data: null, error: undefined }),
+    ), null),
     authenticated ? loadQuery('class_sessions', supabase.from('class_sessions').select('*'), []) : Promise.resolve({ data: [], error: undefined }),
     authenticated ? loadQuery('assignments', supabase.from('assignments').select('*'), []) : Promise.resolve({ data: [], error: undefined }),
     authenticated ? loadQuery('materials', supabase.from('materials').select('*'), []) : Promise.resolve({ data: [], error: undefined }),
@@ -307,14 +323,21 @@ async function loadPortalState(): Promise<{ state: PortalState; errors: string[]
     .filter((row: any) => normalizeValue(row.role) !== 'teacher' && normalizeValue(row.email) !== 'aa6993248@gmail.com')
     .map((row: any) => ({
       id: row.id,
-      name: row.full_name || (row.email ? row.email.split('@')[0] : 'Student'),
+      name: row.full_name || [row.first_name, row.last_name].filter(Boolean).join(' ') || (row.email ? row.email.split('@')[0] : 'Student'),
+      firstName: row.first_name || undefined,
+      lastName: row.last_name || undefined,
+      username: row.username || undefined,
       email: row.email || '',
-      status: (['approved', 'rejected'].includes(normalizeValue(row.status)) ? normalizeValue(row.status) : 'pending') as StudentStatus,
+      status: (normalizeValue(row.status) === 'rejected' ? 'rejected' : 'approved') as StudentStatus,
+      verificationStatus: normalizeVerificationStatus(row.verification_status),
       gradeLevel: row.grade_level || '',
       notes: row.notes || undefined,
       requestNote: row.request_note || undefined,
       enrolledCourseIds: enrollmentRows.filter((entry: any) => entry.student_id === row.id).map((entry: any) => entry.course_id),
       createdAt: row.created_at || new Date().toISOString(),
+      points: Number(row.points) || 0,
+      plan: normalizePlan(row.plan),
+      trialStatus: normalizeTrialStatus(row.trial_status),
     }));
   const mappedCourses: Course[] = (courses.data || []).map((row: any) => ({
     id: row.id, code: row.code, title: row.title, batchName: row.batch_name, instructor: row.instructor,
@@ -437,12 +460,22 @@ async function loadPortalState(): Promise<{ state: PortalState; errors: string[]
   const resolvedSubmissions = submissions.error ? cachedSubmissions : mappedSubmissions;
   saveCachedSubmissions(resolvedSubmissions, authUserId);
 
+  // Guests only see the published class details — the meeting URL never reaches them.
+  const rawLiveHero = settings.data?.live_hero || null;
+  const visibleLiveHero = !rawLiveHero
+    ? null
+    : authenticated
+      ? rawLiveHero
+      : rawLiveHero.classTitle
+        ? { ...rawLiveHero, meetingUrl: '' }
+        : null;
+
   return {
     state: {
       ...EMPTY_PORTAL_DATA,
       teacherAccount: DEFAULT_TEACHER_CREDENTIALS,
-      meetingUrl: settings.data?.meeting_link || '',
-      liveHero: settings.data?.live_hero || null,
+      meetingUrl: authenticated ? settings.data?.meeting_link || '' : '',
+      liveHero: visibleLiveHero,
       courses: mappedCourses,
       students,
       sessions: sortSessions(mappedSessions),
@@ -642,13 +675,37 @@ export function usePortalStore() {
     const entry: StudentActivityLog = { id: id(), studentId, action, details, timestamp: new Date().toISOString() };
     persistState((prev) => ({ ...prev, activityLogs: [entry, ...prev.activityLogs].slice(0, 300) }));
   }, [persistState]);
-  const registerStudent = useCallback(async (data: { name: string; email: string; password: string; gradeLevel: string; requestNote?: string }) => {
-    const fullName = data.name.trim();
+  const registerStudent = useCallback(async (data: { firstName: string; lastName: string; username: string; email: string; password: string; gradeLevel: string; requestNote?: string }) => {
+    const firstName = data.firstName.trim();
+    const lastName = data.lastName.trim();
+    const fullName = [firstName, lastName].filter(Boolean).join(' ');
     const email = data.email.trim().toLowerCase();
+    const usernameCheck = validateUsername(data.username);
+
+    if (!firstName) return { success: false, error: 'Enter your first name.' };
+    if (!usernameCheck.valid) return { success: false, error: usernameCheck.error || 'Choose a valid username.' };
+    const username = usernameCheck.username;
 
     try {
+      const { data: usernameAvailable, error: availabilityError } = await supabase.rpc('is_username_available', { candidate: username });
+      if (!availabilityError && usernameAvailable === false) {
+        return { success: false, error: `@${username} is already taken. Pick another username.` };
+      }
+
       let userId: string | undefined;
       let sessionCreated = false;
+      let sessionFromSignUp = false;
+
+      const completeExistingAccount = async () => {
+        const { data: signInData, error: signInErr } = await supabase.auth.signInWithPassword({ email, password: data.password });
+        if (!signInErr && signInData?.user) {
+          userId = signInData.user.id;
+          sessionCreated = Boolean(signInData.session);
+          sessionFromSignUp = Boolean(signInData.session);
+          return null;
+        }
+        return 'An account with this email already exists. Sign in with your password, or ask Abdullah to send you a password reset email.';
+      };
 
       // Check if current authenticated user matches this email
       const { data: currentAuth } = await supabase.auth.getUser();
@@ -661,34 +718,39 @@ export function usePortalStore() {
           password: data.password,
           options: {
             emailRedirectTo: import.meta.env.NEXT_PUBLIC_DEV_SUPABASE_REDIRECT_URL || `${window.location.origin}/`,
-            data: { full_name: fullName, grade_level: data.gradeLevel.trim(), request_note: data.requestNote?.trim() || '' },
+            data: {
+              full_name: fullName,
+              first_name: firstName,
+              last_name: lastName,
+              username,
+              grade_level: data.gradeLevel.trim(),
+              request_note: data.requestNote?.trim() || '',
+            },
           },
         });
 
         if (error) {
           if (error.message.toLowerCase().includes('already registered')) {
-            // User exists in Supabase auth; authenticate with password to get userId and complete their profile row
-            const { data: signInData, error: signInErr } = await supabase.auth.signInWithPassword({
-              email,
-              password: data.password,
-            });
-            if (!signInErr && signInData?.user) {
-              userId = signInData.user.id;
-              sessionCreated = Boolean(signInData.session);
-            } else {
-              return {
-                success: false,
-                error: 'An account with this email already exists. Please verify your password or sign in with your account.',
-              };
-            }
+            const existingError = await completeExistingAccount();
+            if (existingError) return { success: false, error: existingError };
           } else if (error.message.toLowerCase().includes('password')) {
             return { success: false, error: 'Choose a stronger password that meets the account security requirements.' };
           } else {
             return { success: false, error: 'Registration could not be completed. Check your details and try again.' };
           }
+        } else if (
+          signUpData.user
+          && !signUpData.session
+          && Array.isArray(signUpData.user.identities)
+          && signUpData.user.identities.length === 0
+        ) {
+          // Supabase hides existing accounts by returning a placeholder user with no identities.
+          const existingError = await completeExistingAccount();
+          if (existingError) return { success: false, error: existingError };
         } else {
           userId = signUpData.user?.id ?? signUpData.session?.user?.id;
           sessionCreated = Boolean(signUpData.session);
+          sessionFromSignUp = Boolean(signUpData.session);
         }
       }
 
@@ -701,9 +763,12 @@ export function usePortalStore() {
       const profile = {
         id: userId,
         full_name: fullName,
+        first_name: firstName,
+        last_name: lastName,
+        username,
         email,
         role: 'student' as const,
-        status: 'pending' as const,
+        status: 'approved' as const,
         ...(gradeLevel ? { grade_level: gradeLevel } : {}),
         ...(requestNote ? { request_note: requestNote } : {}),
       };
@@ -714,6 +779,10 @@ export function usePortalStore() {
           code: profileError.code,
           message: profileError.message,
         });
+        if (profileError.code === '23505') {
+          if (sessionFromSignUp) await supabase.auth.signOut();
+          return { success: false, error: `@${username} was just taken. Pick another username and try again.` };
+        }
         return {
           success: false,
           error: `Your account was created, but we could not save your student profile. Database error (code: ${profileError.code || 'unknown'}): ${profileError.message}`,
@@ -775,10 +844,13 @@ export function usePortalStore() {
       },
     });
     if (error || !data.user) throw new Error('Unable to create this account. Verify the email is not already registered and the password meets the security requirements.');
+    const createdName = studentData.name.trim();
+    const [createdFirst = '', ...createdRest] = createdName.split(/\s+/);
     const created: Student = {
-      id: data.user.id, name: studentData.name.trim(), email: studentData.email.trim().toLowerCase(),
-      status: 'pending', gradeLevel: studentData.gradeLevel, notes: studentData.notes,
+      id: data.user.id, name: createdName, firstName: createdFirst, lastName: createdRest.join(' '), email: studentData.email.trim().toLowerCase(),
+      status: 'approved', verificationStatus: 'unverified', gradeLevel: studentData.gradeLevel, notes: studentData.notes,
       requestNote: studentData.requestNote, enrolledCourseIds: [], createdAt: new Date().toISOString(),
+      points: studentData.points ?? 0, plan: studentData.plan ?? 'free', trialStatus: studentData.trialStatus ?? 'available',
     };
     const next = { ...stateRef.current, students: [created, ...stateRef.current.students] };
     stateRef.current = next;
@@ -1210,6 +1282,98 @@ export function usePortalStore() {
     return refreshAfterTeacherSave('app_settings', payload, data, error);
   }, [refreshAfterTeacherSave]);
   const resetAllData = useCallback(() => persistState(() => EMPTY_PORTAL_DATA), [persistState]);
+  const awardPoints = useCallback(async (studentId: string, amount: number) => {
+    const pointsToAdd = Math.round(amount);
+    if (!studentId || !Number.isFinite(pointsToAdd) || pointsToAdd <= 0) return null;
+    const result = await addUserPoints(pointsToAdd);
+    if (result.error || result.total === undefined) {
+      console.error('[Supabase RPC] add_user_points failed', { studentId, pointsToAdd, error: result.error });
+      return null;
+    }
+    const next = {
+      ...stateRef.current,
+      students: stateRef.current.students.map((student) => student.id === studentId ? { ...student, points: result.total! } : student),
+    };
+    stateRef.current = next;
+    setState(next);
+    return result.total;
+  }, []);
+  const requestTrial = useCallback(async (studentId: string) => {
+    const result = await requestFreeTrialRpc();
+    if (result.error) {
+      console.error('[Supabase RPC] request_free_trial failed', { studentId, error: result.error });
+      return { success: false as const, error: result.error };
+    }
+    const trialStatus = result.status ?? 'pending';
+    const next = {
+      ...stateRef.current,
+      students: stateRef.current.students.map((student) => student.id === studentId ? { ...student, trialStatus } : student),
+    };
+    stateRef.current = next;
+    setState(next);
+    return { success: true as const, trialStatus };
+  }, []);
+  const updateStudentAccess = useCallback(async (studentId: string, updates: ProfileAccessUpdate) => {
+    const result = await updateProfileAccess(studentId, updates);
+    if (!result.success) {
+      console.error('[Supabase] profile access update failed', { studentId, updates, error: result.error });
+      return result;
+    }
+    await refreshPortalData();
+    return result;
+  }, [refreshPortalData]);
+  const refreshStudentAccess = useCallback(async (studentId: string) => {
+    const result = await fetchFreshProfileAccess(studentId);
+    if (result.access) {
+      const access = result.access;
+      const next = {
+        ...stateRef.current,
+        students: stateRef.current.students.map((student) =>
+          student.id.toLowerCase() === studentId.toLowerCase()
+            ? { ...student, plan: access.plan, trialStatus: access.trialStatus, status: access.status, verificationStatus: access.verificationStatus, username: access.username || student.username }
+            : student),
+      };
+      stateRef.current = next;
+      setState(next);
+    }
+    return result;
+  }, []);
 
-  return { state, loading, loadError, profileDebug, refreshPortalData, logActivity, registerStudent, approveStudent, rejectStudent, changeStudentStatus, addStudent, updateStudent, deleteStudent, toggleStudentEnrollment, publishLiveHero, addCourse, updateCourse, deleteCourse, addSession, updateSession, deleteSession, addAssignment, updateAssignment, deleteAssignment, submitAssignment, retractSubmission, gradeAssignment, addMaterial, deleteMaterial, saveMeetingLink, resetAllData };
+  const requestVerification = useCallback(async (studentId: string) => {
+    const result = await requestVerificationRpc();
+    if (result.error || !result.status) {
+      console.error('[Supabase RPC] request_verification failed', { studentId, error: result.error });
+      return { success: false as const, error: result.error || 'Unable to send your verification request.' };
+    }
+    const status = result.status;
+    const next = {
+      ...stateRef.current,
+      students: stateRef.current.students.map((student) =>
+        student.id.toLowerCase() === studentId.toLowerCase() ? { ...student, verificationStatus: status } : student),
+    };
+    stateRef.current = next;
+    setState(next);
+    return { success: true as const, status };
+  }, []);
+  const updateStudentProfile = useCallback(async (studentId: string, details: StudentProfileDetailsInput) => {
+    const result = await updateStudentProfileDetails(studentId, details);
+    if (!result.success) {
+      console.error('[Supabase] profile details update failed', { studentId, error: result.error });
+      return result;
+    }
+    await refreshPortalData();
+    return result;
+  }, [refreshPortalData]);
+  const updateStudentVerificationStatus = useCallback(async (studentId: string, status: VerificationStatus) => {
+    const result = await updateStudentVerification(studentId, status);
+    if (!result.success) {
+      console.error('[Supabase] verification update failed', { studentId, status, error: result.error });
+      return result;
+    }
+    await refreshPortalData();
+    return result;
+  }, [refreshPortalData]);
+  const sendStudentPasswordReset = useCallback(async (email: string) => sendPasswordResetEmail(email), []);
+
+  return { state, loading, loadError, profileDebug, refreshPortalData, refreshStudentAccess, logActivity, registerStudent, approveStudent, rejectStudent, changeStudentStatus, addStudent, updateStudent, deleteStudent, toggleStudentEnrollment, publishLiveHero, addCourse, updateCourse, deleteCourse, addSession, updateSession, deleteSession, addAssignment, updateAssignment, deleteAssignment, submitAssignment, retractSubmission, gradeAssignment, addMaterial, deleteMaterial, saveMeetingLink, resetAllData, awardPoints, requestTrial, updateStudentAccess, requestVerification, updateStudentProfile, updateStudentVerificationStatus, sendStudentPasswordReset };
 }

@@ -6,28 +6,19 @@ import {
   Loader2,
   Lock,
   Mail,
-  Moon,
   ShieldCheck,
-  Sun,
-  User,
 } from 'lucide-react';
 import { PortalState } from '../../types/portal';
 import { validateStudentEmail } from '../../utils/formatters';
 import { BrandMonogram } from '../BrandMonogram';
-import { useTheme } from '../../hooks/useTheme';
+import { SignupFields, createSignupDraft, validateSignupDraft, type SignupDraft } from './SignupFields';
 
 interface AuthPageProps {
   state: PortalState;
   initialMode?: 'student-signin' | 'student-signup' | 'teacher';
   onBackToLanding?: () => void;
   onStudentLogin: (email: string, password: string, rememberMe: boolean) => Promise<{ error?: string }>;
-  onStudentRegister: (data: {
-    name: string;
-    email: string;
-    password: string;
-    gradeLevel: string;
-    requestNote?: string;
-  }) => Promise<{ success: boolean; error?: string; confirmationRequired?: boolean }>;
+  onStudentRegister: (data: SignupDraft) => Promise<{ success: boolean; error?: string; confirmationRequired?: boolean }>;
   onTeacherLogin: (email: string, password: string, rememberMe: boolean) => Promise<{ error?: string }>;
 }
 
@@ -39,7 +30,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   onStudentRegister,
   onTeacherLogin,
 }) => {
-  const { theme, toggleTheme } = useTheme();
   const [authRole, setAuthRole] = useState<'student' | 'teacher'>(
     initialMode === 'teacher' ? 'teacher' : 'student'
   );
@@ -68,11 +58,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [studentPassword, setStudentPassword] = useState('');
 
   // Student Sign Up State
-  const [regName, setRegName] = useState('');
-  const [regEmail, setRegEmail] = useState('');
-  const [regPassword, setRegPassword] = useState('');
-  const [regGrade, setRegGrade] = useState('Year 11 / IGCSE');
-  const [regNote, setRegNote] = useState('');
+  const [reg, setReg] = useState<SignupDraft>(() => createSignupDraft());
+  const updateReg = React.useCallback((patch: Partial<SignupDraft>) => {
+    setReg((prev) => ({ ...prev, ...patch }));
+  }, []);
 
   // Teacher Sign In State
   const [teacherEmail, setTeacherEmail] = useState('');
@@ -98,8 +87,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           result.error.toLowerCase().includes('no student profile') ||
           result.error.toLowerCase().includes('complete your registration')
         ) {
-          setRegEmail(studentEmail.trim().toLowerCase());
-          setRegPassword(studentPassword);
+          updateReg({ email: studentEmail.trim().toLowerCase(), password: studentPassword });
           setStudentMode('signup');
         }
       }
@@ -113,44 +101,41 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const handleStudentSignUp = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+    setSuccessMessage(null);
 
-    if (!regName.trim() || !regEmail.trim() || !regPassword.trim()) {
-      setErrorMessage('Please fill in all required fields.');
+    const draftError = validateSignupDraft(reg);
+    if (draftError) {
+      setErrorMessage(draftError);
       return;
     }
 
-    const emailCheck = validateStudentEmail(regEmail);
+    const emailCheck = validateStudentEmail(reg.email);
     if (!emailCheck.valid) {
       setErrorMessage(emailCheck.error || 'Please enter a valid personal or school email.');
-      return;
-    }
-
-    if (regPassword.length < 8) {
-      setErrorMessage('Password must be at least 8 characters long.');
       return;
     }
 
     setIsSubmitting(true);
     try {
       const res = await onStudentRegister({
-        name: regName.trim(),
-        email: regEmail.trim().toLowerCase(),
-        password: regPassword,
-        gradeLevel: regGrade.trim(),
-        requestNote: regNote.trim(),
+        ...reg,
+        firstName: reg.firstName.trim(),
+        lastName: reg.lastName.trim(),
+        username: reg.username.trim().toLowerCase(),
+        email: reg.email.trim().toLowerCase(),
+        gradeLevel: reg.gradeLevel.trim(),
+        requestNote: reg.requestNote.trim(),
       });
 
       if (!res.success) {
-        setErrorMessage(res.error || 'Unable to submit registration. Please try again.');
+        setErrorMessage(res.error || 'Unable to create your account. Please try again.');
         return;
       }
 
-      setSuccessMessage(
-        res.confirmationRequired
-          ? 'Check your email to confirm your account. Once confirmed, sign in to see your approval status.'
-          : 'Registration submitted. Your account is pending teacher approval.'
-      );
-      setStudentMode('signin');
+      if (res.confirmationRequired) {
+        setSuccessMessage('Check your email to confirm your account, then sign in.');
+        setStudentMode('signin');
+      }
     } catch {
       setErrorMessage('Registration could not be completed. Please try again.');
     } finally {
@@ -186,19 +171,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               <span>← Back to Home</span>
             </button>
           ) : <div />}
-
-          <button
-            type="button"
-            onClick={toggleTheme}
-            aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
-          >
-            {theme === 'dark' ? (
-              <Sun className="h-4 w-4 text-indigo-300" aria-hidden="true" />
-            ) : (
-              <Moon className="h-4 w-4 text-slate-600" aria-hidden="true" />
-            )}
-          </button>
         </div>
 
         {/* Brand Lockup with MA Monogram */}
@@ -277,7 +249,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                     <p className="text-xs text-slate-500 dark:text-slate-400">
                       {studentMode === 'signin'
                         ? 'Access your enrolled batches and live classes'
-                        : 'Verified student registrations are approved directly'}
+                        : 'Create your account and start learning straight away'}
                     </p>
                   </div>
                   <button
@@ -381,114 +353,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                 ) : (
                   /* Student Sign Up Form */
                   <form onSubmit={handleStudentSignUp} className="space-y-3.5">
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor="reg-name"
-                        className="block text-xs font-semibold text-slate-900 dark:text-slate-200"
-                      >
-                        Full Name
-                      </label>
-                      <div className="relative">
-                        <User
-                          className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-                          aria-hidden="true"
-                        />
-                        <input
-                          id="reg-name"
-                          type="text"
-                          required
-                          disabled={isSubmitting}
-                          value={regName}
-                          onChange={(e) => setRegName(e.target.value)}
-                          placeholder="e.g. Taha Siddiqui"
-                          className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 py-2 pl-10 pr-3 text-sm text-slate-900 dark:text-slate-100 focus:border-indigo-600 focus:bg-white dark:focus:bg-slate-900 focus:outline-none disabled:opacity-50"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <div className="space-y-1.5">
-                        <label
-                          htmlFor="reg-email"
-                          className="block text-xs font-semibold text-slate-900 dark:text-slate-200"
-                        >
-                          Email Address
-                        </label>
-                        <input
-                          id="reg-email"
-                          type="email"
-                          required
-                          disabled={isSubmitting}
-                          value={regEmail}
-                          onChange={(e) => setRegEmail(e.target.value)}
-                          placeholder="student@gmail.com"
-                          className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-indigo-600 focus:bg-white dark:focus:bg-slate-900 focus:outline-none disabled:opacity-50"
-                        />
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <label
-                          htmlFor="reg-password"
-                          className="block text-xs font-semibold text-slate-900 dark:text-slate-200"
-                        >
-                          Create Password
-                        </label>
-                        <input
-                          id="reg-password"
-                          type="password"
-                          required
-                          disabled={isSubmitting}
-                          value={regPassword}
-                          onChange={(e) => setRegPassword(e.target.value)}
-                          placeholder="At least 8 characters"
-                          className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-indigo-600 focus:bg-white dark:focus:bg-slate-900 focus:outline-none disabled:opacity-50"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor="reg-grade"
-                        className="block text-xs font-semibold text-slate-900 dark:text-slate-200"
-                      >
-                        Academic Grade / Exam Target
-                      </label>
-                      <select
-                        id="reg-grade"
-                        value={regGrade}
-                        disabled={isSubmitting}
-                        onChange={(e) => setRegGrade(e.target.value)}
-                        className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-indigo-600 focus:bg-white dark:focus:bg-slate-900 focus:outline-none disabled:opacity-50"
-                      >
-                        <option value="Year 10 / IGCSE">Year 10 / IGCSE</option>
-                        <option value="Year 11 / IGCSE">Year 11 / IGCSE</option>
-                        <option value="Year 12 / AS Level">Year 12 / AS Level</option>
-                        <option value="Year 13 / A2 Level">Year 13 / A2 Level</option>
-                        <option value="O Level Candidate">O Level Candidate</option>
-                      </select>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor="reg-note"
-                        className="block text-xs font-semibold text-slate-900 dark:text-slate-200"
-                      >
-                        Request Course / Note to Abdullah (Optional)
-                      </label>
-                      <textarea
-                        id="reg-note"
-                        rows={2}
-                        disabled={isSubmitting}
-                        value={regNote}
-                        onChange={(e) => setRegNote(e.target.value)}
-                        placeholder="e.g. Interested in IGCSE Mathematics Extended paper drills..."
-                        className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-indigo-600 focus:bg-white dark:focus:bg-slate-900 focus:outline-none disabled:opacity-50"
-                      />
-                    </div>
-
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Disposable and placeholder domains (@example.com, @test.com) are rejected. Please use your legitimate personal or school email.
-                    </p>
+                    <SignupFields
+                      idPrefix="page"
+                      draft={reg}
+                      onChange={updateReg}
+                      disabled={isSubmitting}
+                      inputClass="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-indigo-600 focus:bg-white dark:focus:bg-slate-900 focus:outline-none disabled:opacity-50"
+                    />
 
                     <button
                       type="submit"
@@ -498,11 +369,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                       {isSubmitting ? (
                         <>
                           <Loader2 className="h-4 w-4 animate-spin text-white" />
-                          <span>Submitting Registration...</span>
+                          <span>Creating your account...</span>
                         </>
                       ) : (
                         <>
-                          <span>Submit Sign Up</span>
+                          <span>Create Account</span>
                           <ArrowRight className="h-4 w-4 text-teal-400" />
                         </>
                       )}

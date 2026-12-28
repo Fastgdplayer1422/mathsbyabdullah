@@ -4,6 +4,7 @@ import {
   BookOpen,
   Calendar,
   FolderKanban,
+  ListChecks,
   Radio,
   RotateCcw,
   Users,
@@ -15,17 +16,26 @@ import {
   UploadedFileMeta,
   LiveSessionHero,
   PortalState,
+  PracticePreviewRole,
   ScheduleSession,
   Student,
   StudentStatus,
   StudyMaterial,
   TeacherTab,
+  VerificationStatus,
 } from '../../types/portal';
+import type { PracticeLevel } from '../../data/practiceLevels';
+import type { BiomeAvailability } from '../../data/biomes';
+import type { StrandId } from '../../data/practiceSyllabus';
+import type { LevelsSyncState } from '../../hooks/usePracticeLevels';
+import type { BiomesSyncState } from '../../hooks/useBiomes';
 import { ClassroomMeetingLink } from './ClassroomMeetingLink';
 import { ContentManager } from './ContentManager';
 import { CoursesManager } from './CoursesManager';
+import { LevelsManager } from './LevelsManager';
 import { ScheduleManager } from './ScheduleManager';
 import { StudentsManager } from './StudentsManager';
+import type { ProfileAccessUpdate, StudentProfileDetailsInput } from '../../lib/studentProfile';
 
 interface TeacherAdminProps {
   state: PortalState;
@@ -44,6 +54,10 @@ interface TeacherAdminProps {
   onUpdateStudent: (id: string, updates: Partial<Omit<Student, 'id' | 'createdAt'>>) => void;
   onDeleteStudent: (id: string) => void;
   onToggleEnrollment: (studentId: string, courseId: string) => void;
+  onUpdateStudentAccess: (studentId: string, updates: ProfileAccessUpdate) => Promise<{ success: boolean; error?: string }>;
+  onUpdateStudentProfile: (studentId: string, details: StudentProfileDetailsInput) => Promise<{ success: boolean; error?: string }>;
+  onUpdateStudentVerification: (studentId: string, status: VerificationStatus) => Promise<{ success: boolean; error?: string }>;
+  onSendPasswordReset: (email: string) => Promise<{ success: boolean; error?: string }>;
   onAddSession: (session: Omit<ScheduleSession, 'id'>) => Promise<boolean>;
   onUpdateSession: (id: string, updates: Partial<Omit<ScheduleSession, 'id'>>) => Promise<boolean>;
   onDeleteSession: (id: string) => void;
@@ -61,6 +75,15 @@ interface TeacherAdminProps {
   onDeleteMaterial: (id: string) => void;
   onResetAllData: () => void;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
+  practiceLevels: PracticeLevel[];
+  levelsSync: LevelsSyncState;
+  onSaveLevel: (level: PracticeLevel) => Promise<{ remote: boolean }>;
+  onDeleteLevel: (level: PracticeLevel) => Promise<boolean | void>;
+  onMoveLevel: (level: PracticeLevel, direction: -1 | 1) => Promise<boolean>;
+  biomeAvailability: BiomeAvailability;
+  biomesSync: BiomesSyncState;
+  onSetBiomeAvailability: (biomeId: StrandId, available: boolean) => Promise<boolean>;
+  onPreviewPractice: (role: PracticePreviewRole) => void;
 }
 
 export const TeacherAdmin: React.FC<TeacherAdminProps> = ({
@@ -80,6 +103,10 @@ export const TeacherAdmin: React.FC<TeacherAdminProps> = ({
   onUpdateStudent,
   onDeleteStudent,
   onToggleEnrollment,
+  onUpdateStudentAccess,
+  onUpdateStudentProfile,
+  onUpdateStudentVerification,
+  onSendPasswordReset,
   onAddSession,
   onUpdateSession,
   onDeleteSession,
@@ -91,12 +118,25 @@ export const TeacherAdmin: React.FC<TeacherAdminProps> = ({
   onDeleteMaterial,
   onResetAllData,
   onNotify,
+  practiceLevels,
+  levelsSync,
+  onSaveLevel,
+  onDeleteLevel,
+  onMoveLevel,
+  biomeAvailability,
+  biomesSync,
+  onSetBiomeAvailability,
+  onPreviewPractice,
 }) => {
   const [confirmWipe, setConfirmWipe] = useState(false);
 
+  const students = state.students ?? [];
+  const courses = state.courses ?? [];
+  const levels = practiceLevels ?? [];
+
   const pendingCount = useMemo(
-    () => state.students.filter((student) => student.status.trim().toLowerCase() === 'pending').length,
-    [state.students]
+    () => students.filter((student) => student.verificationStatus === 'pending').length,
+    [students]
   );
 
   return (
@@ -233,7 +273,7 @@ export const TeacherAdmin: React.FC<TeacherAdminProps> = ({
             }`}
             aria-hidden="true"
           />
-          <span>4. Courses &amp; Batches ({state.courses.length})</span>
+          <span>4. Courses &amp; Batches ({courses.length})</span>
         </button>
 
         <button
@@ -253,15 +293,35 @@ export const TeacherAdmin: React.FC<TeacherAdminProps> = ({
             }`}
             aria-hidden="true"
           />
-          <span>5. Students &amp; Approvals</span>
+          <span>5. Students &amp; Verification</span>
           {pendingCount > 0 && (
             <span
               className="rounded-full bg-teal-600 px-1.5 py-0.2 text-[10px] font-bold text-white tabular-nums"
-              title={`${pendingCount} pending registration request(s)`}
+              title={`${pendingCount} pending verification request(s)`}
             >
               {pendingCount}
             </span>
           )}
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'levels-manager'}
+          onClick={() => onTabChange('levels-manager')}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+            activeTab === 'levels-manager'
+              ? 'bg-slate-900 dark:bg-indigo-600 text-white'
+              : 'border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+          }`}
+        >
+          <ListChecks
+            className={`h-3.5 w-3.5 ${
+              activeTab === 'levels-manager' ? 'text-teal-400' : 'text-slate-400'
+            }`}
+            aria-hidden="true"
+          />
+          <span>6. Practice Levels ({levels.length})</span>
         </button>
       </div>
 
@@ -321,7 +381,26 @@ export const TeacherAdmin: React.FC<TeacherAdminProps> = ({
           onUpdateStudent={onUpdateStudent}
           onDeleteStudent={onDeleteStudent}
           onToggleEnrollment={onToggleEnrollment}
+          onUpdateStudentAccess={onUpdateStudentAccess}
+          onUpdateStudentProfile={onUpdateStudentProfile}
+          onUpdateStudentVerification={onUpdateStudentVerification}
+          onSendPasswordReset={onSendPasswordReset}
           onGradeAssignment={onGradeAssignment}
+          onNotify={onNotify}
+        />
+      )}
+
+      {activeTab === 'levels-manager' && (
+        <LevelsManager
+          levels={levels}
+          sync={levelsSync}
+          onSaveLevel={onSaveLevel}
+          onDeleteLevel={onDeleteLevel}
+          onMoveLevel={onMoveLevel}
+          biomeAvailability={biomeAvailability}
+          biomesSync={biomesSync}
+          onSetBiomeAvailability={onSetBiomeAvailability}
+          onPreviewPractice={onPreviewPractice}
           onNotify={onNotify}
         />
       )}
