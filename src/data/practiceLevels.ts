@@ -214,7 +214,12 @@ export function buildPracticePath(
           continue;
         }
         if (level.id === trialLevelId) {
-          nodes.push({ level, state: 'active', stars: 0 });
+          const record = records[level.id];
+          nodes.push(
+            record?.completed
+              ? { level, state: 'completed', stars: record.stars }
+              : { level, state: 'active', stars: 0 },
+          );
           continue;
         }
         if (!gatePlaced) {

@@ -13,7 +13,13 @@ import {
   Zap,
 } from 'lucide-react';
 import { Biome } from '../../data/biomes';
-import { PracticeLevel, PathNode, buildPracticePath, isLevelReleased } from '../../data/practiceLevels';
+import {
+  BiomePath,
+  PathNode,
+  PracticeLevel,
+  PracticePath,
+  isLevelReleased,
+} from '../../data/practiceLevels';
 import {
   LevelProgress,
   WEEKLY_VIDEO_QUOTA,
@@ -21,19 +27,21 @@ import {
 } from '../../hooks/useLevelProgress';
 
 const NODE_SIZE = 76;
-const ROW_HEIGHT = 164;
-const TOP_PADDING = 76;
-const BOTTOM_PADDING = 168;
-const COLUMN_OFFSETS = [0, 18, 0, -18];
+const ROW_HEIGHT = 156;
+const TOP_PADDING = 48;
+const BOTTOM_PADDING = 64;
+const COLUMN_OFFSETS = [0, 16, 0, -16];
 
 interface BiomeMapProps {
   levels: PracticeLevel[];
   levelsLoading: boolean;
+  path: PracticePath;
   progress: LevelProgress;
   xp: number;
   isGuest: boolean;
   onOpenLevel: (levelId: string) => void;
   onGuestGate: () => void;
+  onSignIn: () => void;
 }
 
 interface PathPoint {
@@ -52,6 +60,16 @@ function buildSpine(points: { x: number; y: number }[]): string {
     d += ` C ${from.x} ${midY}, ${to.x} ${midY}, ${to.x} ${to.y}`;
   }
   return d;
+}
+
+function layoutPoints(nodes: PathNode[]): { points: PathPoint[]; height: number } {
+  const points: PathPoint[] = nodes.map((node, index) => ({
+    node,
+    x: 50 + COLUMN_OFFSETS[index % COLUMN_OFFSETS.length],
+    y: TOP_PADDING + index * ROW_HEIGHT,
+  }));
+  const lastY = points.length > 0 ? points[points.length - 1].y : TOP_PADDING;
+  return { points, height: lastY + NODE_SIZE / 2 + BOTTOM_PADDING };
 }
 
 const STAR_SLOTS = [0, 1, 2];
@@ -216,61 +234,273 @@ const PathNodeView: React.FC<PathNodeViewProps> = ({ point, biome, isGuest, onOp
   );
 };
 
+interface BiomeSectionProps {
+  entry: BiomePath;
+  isGuest: boolean;
+  visibleNodes: PathNode[];
+  onOpenLevel: (levelId: string) => void;
+  onGuestGate: () => void;
+  onSignIn: () => void;
+}
+
+const BiomeSection: React.FC<BiomeSectionProps> = ({
+  entry,
+  isGuest,
+  visibleNodes,
+  onOpenLevel,
+  onGuestGate,
+  onSignIn,
+}) => {
+  const { biome } = entry;
+  const BiomeIcon = biome.icon;
+  const { points, height } = layoutPoints(visibleNodes);
+
+  const spinePoints = points.map((point) => ({ x: point.x, y: point.y }));
+  const fullPath = buildSpine(spinePoints);
+
+  let lastCompletedIndex = -1;
+  points.forEach((point, index) => {
+    if (point.node.state === 'completed') lastCompletedIndex = index;
+  });
+  const donePath = lastCompletedIndex >= 1 ? buildSpine(points.slice(0, lastCompletedIndex + 1)) : '';
+
+  const headingId = `biome-${biome.id}-heading`;
+
+  return (
+    <section aria-labelledby={headingId} className="relative">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-72"
+        style={{
+          background: `radial-gradient(60% 100% at 50% 0%, ${biome.accent}1C 0%, transparent 72%)`,
+        }}
+      />
+
+      <header className="relative flex flex-col items-center text-center">
+        <span
+          className="flex h-12 w-12 items-center justify-center rounded-2xl border"
+          style={{
+            borderColor: `${biome.accent}40`,
+            backgroundColor: `${biome.accent}14`,
+            color: biome.accent,
+          }}
+          aria-hidden="true"
+        >
+          <BiomeIcon className="h-5 w-5" />
+        </span>
+        <p className="mt-3 font-mono text-[11px] font-bold uppercase tracking-[0.2em] text-slate-500">
+          Biome {biome.order + 1} · {biome.code}
+        </p>
+        <h2
+          id={headingId}
+          className="mt-1 font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl"
+        >
+          {biome.name}
+        </h2>
+        <p className="mt-1.5 max-w-md text-sm leading-relaxed text-slate-400 text-pretty">{biome.blurb}</p>
+        <span
+          className="mt-3 inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold tabular-nums"
+          style={{
+            borderColor: `${biome.accent}33`,
+            backgroundColor: `${biome.accent}14`,
+            color: biome.accent,
+          }}
+        >
+          {entry.cleared}/{Math.max(entry.totalReleased, entry.cleared)} cleared
+        </span>
+      </header>
+
+      {entry.guestLocked && (
+        <div className="mx-auto mt-5 flex max-w-md flex-col items-center gap-2 rounded-2xl border border-white/10 bg-[#0A1020]/80 px-5 py-4 text-center">
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+            <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Sign in to unlock {biome.name}</span>
+          </span>
+          <p className="text-[11px] leading-relaxed text-slate-400">
+            You&apos;re viewing as a guest, so this biome stays closed until you have an account.
+          </p>
+          <button
+            type="button"
+            onClick={onSignIn}
+            className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.06] px-3.5 py-1.5 text-[11px] font-semibold text-white transition-colors hover:border-white/35 hover:bg-white/[0.1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+          >
+            <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Sign In / Sign Up</span>
+          </button>
+        </div>
+      )}
+
+      {visibleNodes.length > 0 && (
+        <div className="relative mt-4" style={{ height }}>
+          <svg
+            aria-hidden="true"
+            className="absolute inset-0 h-full w-full"
+            viewBox={`0 0 100 ${height}`}
+            preserveAspectRatio="none"
+            fill="none"
+          >
+            <path
+              d={fullPath}
+              stroke={biome.accent}
+              strokeOpacity={0.2}
+              strokeWidth={4}
+              strokeLinecap="round"
+              vectorEffect="non-scaling-stroke"
+            />
+            {donePath && (
+              <path
+                d={donePath}
+                stroke={biome.accent}
+                strokeOpacity={0.9}
+                strokeWidth={4}
+                strokeLinecap="round"
+                vectorEffect="non-scaling-stroke"
+              />
+            )}
+          </svg>
+
+          <ol aria-label={`${biome.name} levels`}>
+            {points.map((point) => (
+              <PathNodeView
+                key={point.node.level.id}
+                point={point}
+                biome={biome}
+                isGuest={isGuest}
+                onOpen={onOpenLevel}
+                onGuestGate={onGuestGate}
+              />
+            ))}
+          </ol>
+        </div>
+      )}
+    </section>
+  );
+};
+
+interface FrostedBiomeProps {
+  entry: BiomePath;
+}
+
+const FrostedBiome: React.FC<FrostedBiomeProps> = ({ entry }) => {
+  const { biome } = entry;
+  const BiomeIcon = biome.icon;
+  const headingId = `biome-${biome.id}-heading`;
+  const previewNodes = entry.nodes.slice(0, 3);
+
+  return (
+    <section
+      aria-labelledby={headingId}
+      className="relative overflow-hidden rounded-3xl border border-white/[0.06] bg-[#080D18]"
+    >
+      <div
+        aria-hidden="true"
+        className="pointer-events-none select-none px-6 pb-10 pt-8 blur-md saturate-50"
+      >
+        <div className="flex flex-col items-center text-center">
+          <span
+            className="flex h-12 w-12 items-center justify-center rounded-2xl border"
+            style={{
+              borderColor: `${biome.accent}40`,
+              backgroundColor: `${biome.accent}14`,
+              color: biome.accent,
+            }}
+          >
+            <BiomeIcon className="h-5 w-5" />
+          </span>
+          <p className="mt-3 font-mono text-[11px] font-bold uppercase tracking-[0.2em] text-slate-500">
+            Biome {biome.order + 1} · {biome.code}
+          </p>
+          <p className="mt-1 font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
+            {biome.name}
+          </p>
+        </div>
+        <div className="mt-8 space-y-7">
+          {previewNodes.map((node, index) => (
+            <div
+              key={node.level.id}
+              className={`flex items-center gap-3 ${index % 2 === 0 ? 'justify-center' : 'justify-center pl-10'}`}
+            >
+              <span
+                className="flex h-[68px] w-[68px] shrink-0 items-center justify-center rounded-full border-2 border-white/10 bg-[#0B1220] font-mono text-sm font-bold text-slate-500"
+                style={{ borderColor: `${biome.accent}40` }}
+              >
+                {node.level.code}
+              </span>
+              <span className="text-xs font-medium text-slate-500">{node.level.title}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#070B14]/55 px-6 text-center">
+        <span
+          className="flex h-11 w-11 items-center justify-center rounded-full border border-white/10 bg-[#0B1220] text-slate-300"
+          aria-hidden="true"
+        >
+          <Lock className="h-5 w-5" />
+        </span>
+        <p className="font-mono text-[11px] font-bold uppercase tracking-[0.2em] text-slate-500">
+          Biome {biome.order + 1} · {biome.code}
+        </p>
+        <h2
+          id={headingId}
+          className="font-display text-2xl font-extrabold tracking-tight text-slate-200 sm:text-3xl"
+        >
+          {biome.name}
+        </h2>
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.05] px-3 py-1 text-[11px] font-semibold text-slate-300">
+          <Lock className="h-3 w-3" aria-hidden="true" />
+          <span>Coming soon — locked by your tutor</span>
+        </span>
+        <p className="max-w-xs text-[11px] leading-relaxed text-slate-500">
+          This biome opens the moment your tutor makes it available. It stays on the path so you can
+          see where you&apos;re heading.
+        </p>
+      </div>
+    </section>
+  );
+};
+
 export const BiomeMap: React.FC<BiomeMapProps> = ({
   levels,
   levelsLoading,
+  path,
   progress,
   xp,
   isGuest,
   onOpenLevel,
   onGuestGate,
+  onSignIn,
 }) => {
   const [query, setQuery] = useState('');
   const normalizedQuery = query.trim().toLowerCase();
   const isFiltering = normalizedQuery.length > 0;
-
-  const path = useMemo(
-    () => buildPracticePath(levels, progress.levels, { isGuest }),
-    [levels, progress.levels, isGuest],
-  );
 
   const releasedTotal = useMemo(
     () => levels.filter((level) => isLevelReleased(level)).length,
     [levels],
   );
 
-  const BiomeIcon = path?.biome.icon ?? null;
+  const sections = useMemo(
+    () =>
+      path.biomes.map((entry) => {
+        const visibleNodes = isFiltering
+          ? entry.nodes.filter((node) =>
+              [node.level.code, node.level.title, node.level.summary, entry.biome.name].some((text) =>
+                text.toLowerCase().includes(normalizedQuery),
+              ),
+            )
+          : entry.nodes;
+        return { entry, visibleNodes };
+      }),
+    [path.biomes, isFiltering, normalizedQuery],
+  );
 
-  const visibleNodes = useMemo(() => {
-    if (!path) return [];
-    if (!isFiltering) return path.nodes;
-    return path.nodes.filter((node) =>
-      [node.level.code, node.level.title, node.level.summary, path.biome.name].some((text) =>
-        text.toLowerCase().includes(normalizedQuery),
-      ),
-    );
-  }, [isFiltering, normalizedQuery, path]);
-
-  const points: PathPoint[] = visibleNodes.map((node, index) => ({
-    node,
-    x: 50 + COLUMN_OFFSETS[index % COLUMN_OFFSETS.length],
-    y: TOP_PADDING + index * ROW_HEIGHT,
-  }));
-
-  const lastY = points.length > 0 ? points[points.length - 1].y : TOP_PADDING;
-  const height = lastY + NODE_SIZE / 2 + BOTTOM_PADDING;
-  const spinePoints = points.map((point) => ({ x: point.x, y: point.y }));
-  if (spinePoints.length > 0) {
-    spinePoints.push({ x: 50, y: lastY + NODE_SIZE / 2 + 96 });
-  }
-  const fullPath = buildSpine(spinePoints);
-
-  const isVisiblyCompleted = (node: PathNode) => node.state === 'completed';
-  let lastCompletedIndex = -1;
-  points.forEach((point, index) => {
-    if (isVisiblyCompleted(point.node)) lastCompletedIndex = index;
-  });
-  const donePath = lastCompletedIndex >= 1 ? buildSpine(points.slice(0, lastCompletedIndex + 1)) : '';
+  const playableSections = sections.filter(
+    ({ entry }) => !entry.locked && !entry.guestLocked && entry.nodes.length > 0,
+  );
+  const matchCount = playableSections.reduce((sum, { visibleNodes }) => sum + visibleNodes.length, 0);
+  const hasAnyLevels = path.biomes.some((entry) => entry.totalLevels > 0);
 
   const videosLeft = progress.videosLeft;
   const worksheetsLeft = progress.worksheetsLeft;
@@ -278,11 +508,11 @@ export const BiomeMap: React.FC<BiomeMapProps> = ({
   return (
     <div className="mx-auto w-full max-w-[960px] px-4 pb-24 sm:px-6">
       {/* HUD */}
-      <header className="border-b border-white/[0.06] bg-[#070B14]/80">
-        <div className="mx-auto flex max-w-[912px] flex-wrap items-center gap-2.5 py-3.5 sm:gap-3">
+      <header className="-mx-4 border-b border-white/[0.06] bg-[#070B14]/85 px-4 sm:-mx-6 sm:px-6">
+        <div className="flex max-w-[912px] flex-wrap items-center gap-2.5 py-3.5 sm:gap-3">
           <div className="relative min-w-[200px] flex-1">
             <label htmlFor="practice-search" className="sr-only">
-              Search levels in this biome
+              Search levels across the path
             </label>
             <Search
               className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500"
@@ -293,7 +523,7 @@ export const BiomeMap: React.FC<BiomeMapProps> = ({
               type="search"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search levels in this biome"
+              placeholder="Search levels across the path"
               className="w-full rounded-full border border-white/10 bg-white/[0.04] py-2.5 pl-10 pr-9 text-sm text-slate-100 placeholder:text-slate-500 transition-colors focus:border-indigo-400/70 focus:outline-none focus:ring-1 focus:ring-indigo-400/60"
             />
             {query && (
@@ -347,7 +577,7 @@ export const BiomeMap: React.FC<BiomeMapProps> = ({
         </div>
       </header>
 
-      <div className="pt-8 text-center sm:pt-10">
+      <div id="practice-path" className="scroll-mt-24 pt-8 text-center sm:pt-10">
         <p className="text-[11px] font-bold uppercase tracking-[0.22em] text-indigo-300/80">
           Cambridge IGCSE Mathematics 0580
         </p>
@@ -360,8 +590,18 @@ export const BiomeMap: React.FC<BiomeMapProps> = ({
         </p>
       </div>
 
-      {isFiltering && path && visibleNodes.length === 0 ? (
-        <div className="mx-auto mt-12 max-w-md rounded-3xl border border-white/[0.08] bg-[#0A0F1B] px-6 py-12 text-center">
+      {progress.sync === 'error' && (
+        <p
+          role="status"
+          className="mx-auto mt-5 max-w-md rounded-2xl border border-amber-400/25 bg-amber-400/[0.08] px-4 py-2.5 text-center text-[11px] font-medium text-amber-200"
+        >
+          We couldn&apos;t reach your saved progress just now. Answers still work on this screen, but
+          this session may not sync until the connection returns.
+        </p>
+      )}
+
+      {isFiltering && matchCount === 0 ? (
+        <div className="mx-auto mt-10 max-w-md rounded-3xl border border-white/[0.08] bg-[#0A0F1B] px-6 py-12 text-center">
           <h2 className="font-display text-lg font-bold text-white">No levels match that search</h2>
           <p className="mx-auto mt-1.5 max-w-sm text-sm leading-relaxed text-slate-400">
             Try a different keyword — for example &ldquo;circle&rdquo;, &ldquo;ratio&rdquo; or a level code.
@@ -375,8 +615,8 @@ export const BiomeMap: React.FC<BiomeMapProps> = ({
             <span>Clear search</span>
           </button>
         </div>
-      ) : !path ? (
-        <div className="mx-auto mt-12 max-w-md rounded-3xl border border-white/[0.08] bg-[#0A0F1B] px-6 py-12 text-center">
+      ) : !hasAnyLevels ? (
+        <div className="mx-auto mt-10 max-w-md rounded-3xl border border-white/[0.08] bg-[#0A0F1B] px-6 py-12 text-center">
           <h2 className="font-display text-lg font-bold text-white">
             {levelsLoading ? 'Loading your path…' : 'The path is being prepared'}
           </h2>
@@ -387,115 +627,34 @@ export const BiomeMap: React.FC<BiomeMapProps> = ({
           </p>
         </div>
       ) : (
-        <section aria-labelledby={`biome-${path.biome.id}`} className="relative mt-9 sm:mt-12">
-          {/* Soft biome wash — the only colour anchor, no card chrome */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 h-80"
-            style={{
-              background: `radial-gradient(60% 100% at 50% 0%, ${path.biome.accent}1C 0%, transparent 72%)`,
-            }}
-          />
+        <div id="practice-path-sections" className="mt-10 space-y-16 sm:mt-12 sm:space-y-20">
+          {isGuest && !path.trialLevelId && (
+            <p className="mx-auto max-w-md rounded-full border border-white/10 bg-white/[0.03] px-4 py-1.5 text-center text-[11px] font-medium text-slate-400">
+              No trial level is open right now — sign in to be ready when your tutor opens the first biome.
+            </p>
+          )}
 
-          <div className="relative mx-auto w-full max-w-[600px] px-2 sm:px-4">
-            <header className="flex flex-col items-center text-center">
-              <span
-                className="flex h-12 w-12 items-center justify-center rounded-2xl border"
-                style={{
-                  borderColor: `${path.biome.accent}40`,
-                  backgroundColor: `${path.biome.accent}14`,
-                  color: path.biome.accent,
-                }}
-                aria-hidden="true"
-              >
-                {BiomeIcon && <BiomeIcon className="h-5 w-5" />}
-              </span>
-              <p className="mt-3 font-mono text-[11px] font-bold uppercase tracking-[0.2em] text-slate-500">
-                Biome {path.biome.order + 1} · {path.biome.code}
-              </p>
-              <h2
-                id={`biome-${path.biome.id}`}
-                className="mt-1 font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl"
-              >
-                {path.biome.name}
-              </h2>
-              <p className="mt-1.5 max-w-md text-sm leading-relaxed text-slate-400 text-pretty">
-                {path.biome.blurb}
-              </p>
-              <span
-                className="mt-3 inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold tabular-nums"
-                style={{
-                  borderColor: `${path.biome.accent}33`,
-                  backgroundColor: `${path.biome.accent}14`,
-                  color: path.biome.accent,
-                }}
-              >
-                {path.cleared}/{Math.max(path.totalReleased, path.cleared)} cleared
-              </span>
-            </header>
+          {sections.map(({ entry, visibleNodes }) => {
+            if (entry.locked) {
+              if (isFiltering) return null;
+              return <FrostedBiome key={entry.biome.id} entry={entry} />;
+            }
+            if (isFiltering && (entry.guestLocked || visibleNodes.length === 0)) return null;
+            if (entry.nodes.length === 0) return null;
 
-            {isGuest && path.nodes[0] && (
-              <p className="mx-auto mt-4 max-w-sm rounded-full border border-white/10 bg-white/[0.03] px-4 py-1.5 text-center text-[11px] font-medium text-slate-400">
-                Free trial: try {path.nodes[0].level.code} first. Sign in to unlock the rest of the path.
-              </p>
-            )}
-
-            <div className="relative mt-2" style={{ height }}>
-              <svg
-                aria-hidden="true"
-                className="absolute inset-0 h-full w-full"
-                viewBox={`0 0 100 ${height}`}
-                preserveAspectRatio="none"
-                fill="none"
-              >
-                <path
-                  d={fullPath}
-                  stroke={path.biome.accent}
-                  strokeOpacity={0.2}
-                  strokeWidth={4}
-                  strokeLinecap="round"
-                  vectorEffect="non-scaling-stroke"
-                />
-                {donePath && (
-                  <path
-                    d={donePath}
-                    stroke={path.biome.accent}
-                    strokeOpacity={0.9}
-                    strokeWidth={4}
-                    strokeLinecap="round"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                )}
-              </svg>
-
-              <ol aria-label={`${path.biome.name} levels`}>
-                {points.map((point) => (
-                  <PathNodeView
-                    key={point.node.level.id}
-                    point={point}
-                    biome={path.biome}
-                    isGuest={isGuest}
-                    onOpen={onOpenLevel}
-                    onGuestGate={onGuestGate}
-                  />
-                ))}
-              </ol>
-
-              {/* Continuous fade into the next biome placeholder */}
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-40"
-                style={{
-                  background:
-                    'linear-gradient(to bottom, rgba(7,11,20,0) 0%, rgba(7,11,20,0.82) 58%, #070B14 100%)',
-                }}
+            return (
+              <BiomeSection
+                key={entry.biome.id}
+                entry={entry}
+                isGuest={isGuest}
+                visibleNodes={visibleNodes}
+                onOpenLevel={onOpenLevel}
+                onGuestGate={onGuestGate}
+                onSignIn={onSignIn}
               />
-              <p className="absolute inset-x-0 bottom-5 text-center text-[11px] font-semibold uppercase tracking-[0.24em] text-slate-500">
-                Next biome coming soon
-              </p>
-            </div>
-          </div>
-        </section>
+            );
+          })}
+        </div>
       )}
     </div>
   );

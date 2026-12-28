@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { BIOME_LOOKUP } from '../../data/biomes';
+import { BIOME_LOOKUP, BIOMES } from '../../data/biomes';
 import {
   NextLevelStatus,
   PracticeLevel,
+  buildPracticePath,
   isLevelReleased,
   orderLevels,
 } from '../../data/practiceLevels';
@@ -12,6 +13,7 @@ import { PracticeSummary } from '../../utils/practiceProgress';
 import { useLevelProgress } from '../../hooks/useLevelProgress';
 import { BiomeMap } from './BiomeMap';
 import { LevelView } from './LevelView';
+import { PracticeHero } from './PracticeHero';
 
 interface PracticeHubProps {
   isSignedIn: boolean;
@@ -20,6 +22,8 @@ interface PracticeHubProps {
   studentId?: string | null;
   levels: PracticeLevel[];
   levelsLoading: boolean;
+  /** Teacher-controlled biome availability from public.biomes. */
+  biomeAvailability: Record<string, boolean>;
   summary: PracticeSummary | null;
   pointsTotal?: number;
   onGuestAnswer: (levelId: string, correct: boolean) => void;
@@ -31,6 +35,7 @@ interface PracticeHubProps {
   ) => void;
   onSaveGuestProgress: () => void;
   onGuestGate: () => void;
+  onSignIn: () => void;
 }
 
 export const PracticeHub: React.FC<PracticeHubProps> = ({
@@ -39,12 +44,14 @@ export const PracticeHub: React.FC<PracticeHubProps> = ({
   studentId,
   levels,
   levelsLoading,
+  biomeAvailability,
   summary,
   pointsTotal,
   onGuestAnswer,
   onCompleteSet,
   onSaveGuestProgress,
   onGuestGate,
+  onSignIn,
 }) => {
   const persist = isSignedIn && !previewMode && Boolean(studentId);
   const progress = useLevelProgress({ levels, persist, studentId });
@@ -52,6 +59,15 @@ export const PracticeHub: React.FC<PracticeHubProps> = ({
   const [activeLevelId, setActiveLevelId] = useState<string | null>(null);
 
   const ordered = useMemo(() => orderLevels(levels), [levels]);
+
+  const path = useMemo(
+    () =>
+      buildPracticePath(ordered, progress.levels, {
+        isGuest: !isSignedIn,
+        availability: biomeAvailability,
+      }),
+    [ordered, progress.levels, isSignedIn, biomeAvailability],
+  );
 
   // Returning students keep any level they already passed in saved practice history.
   useEffect(() => {
@@ -63,14 +79,23 @@ export const PracticeHub: React.FC<PracticeHubProps> = ({
     if (Object.keys(entries).length > 0) mergeHistory(entries);
   }, [isSignedIn, previewMode, summary, mergeHistory]);
 
-  const trialLevelId = useMemo(
-    () => ordered.find((level) => isLevelReleased(level))?.id ?? null,
-    [ordered],
+  const trialLevel = useMemo(
+    () => ordered.find((level) => level.id === path.trialLevelId) ?? null,
+    [ordered, path.trialLevelId],
   );
+  const currentLevel = useMemo(
+    () => ordered.find((level) => level.id === path.currentLevelId) ?? null,
+    [ordered, path.currentLevelId],
+  );
+
+  const exitLevel = useCallback(() => {
+    setActiveLevelId(null);
+    window.scrollTo({ top: 0 });
+  }, []);
 
   const openLevel = useCallback(
     (levelId: string) => {
-      if (!isSignedIn && levelId !== trialLevelId) {
+      if (!isSignedIn && levelId !== path.trialLevelId) {
         onGuestGate();
         return;
       }
@@ -78,13 +103,30 @@ export const PracticeHub: React.FC<PracticeHubProps> = ({
       setActiveLevelId(levelId);
       window.scrollTo({ top: 0 });
     },
-    [isSignedIn, onGuestGate, progress, trialLevelId],
+    [isSignedIn, onGuestGate, path.trialLevelId, progress],
   );
 
-  const exitLevel = useCallback(() => {
-    setActiveLevelId(null);
-    window.scrollTo({ top: 0 });
+  const scrollToPath = useCallback(() => {
+    document.getElementById('practice-path')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, []);
+
+  const handleHeroStart = useCallback(() => {
+    if (!isSignedIn) {
+      if (path.trialLevelId) {
+        setActiveLevelId(path.trialLevelId);
+        window.scrollTo({ top: 0 });
+      } else {
+        onGuestGate();
+      }
+      return;
+    }
+    if (path.currentLevelId) {
+      setActiveLevelId(path.currentLevelId);
+      window.scrollTo({ top: 0 });
+      return;
+    }
+    scrollToPath();
+  }, [isSignedIn, onGuestGate, path.currentLevelId, path.trialLevelId, scrollToPath]);
 
   const activeLevel = activeLevelId
     ? ordered.find((level) => level.id === activeLevelId) ?? null
@@ -102,7 +144,9 @@ export const PracticeHub: React.FC<PracticeHubProps> = ({
     ? 'none'
     : !isSignedIn
       ? 'guest-gate'
-      : isLevelReleased(nextLevel)
+      : biomeAvailability[nextLevel.biomeId] &&
+          isLevelReleased(nextLevel) &&
+          progress.isLevelUnlocked(nextLevel.id)
         ? 'available'
         : 'coming-soon';
 
@@ -139,6 +183,17 @@ export const PracticeHub: React.FC<PracticeHubProps> = ({
   }, [exitLevel, nextLevel, nextStatus, onGuestGate]);
 
   const xp = isSignedIn && !previewMode ? pointsTotal ?? summary?.points ?? progress.localXp : progress.localXp;
+  const levelsLive = useMemo(
+    () =>
+      ordered.filter(
+        (level) => isLevelReleased(level) && Boolean(biomeAvailability[level.biomeId]),
+      ).length,
+    [ordered, biomeAvailability],
+  );
+  const biomesLive = useMemo(
+    () => BIOMES.filter((biome) => biomeAvailability[biome.id]).length,
+    [biomeAvailability],
+  );
 
   return (
     <div className="min-h-[calc(100vh-64px)] w-full bg-[#070B14] text-slate-100 antialiased selection:bg-indigo-500/30">
@@ -160,15 +215,32 @@ export const PracticeHub: React.FC<PracticeHubProps> = ({
           onSaveGuestProgress={onSaveGuestProgress}
         />
       ) : (
-        <BiomeMap
-          levels={ordered}
-          levelsLoading={levelsLoading}
-          progress={progress}
-          xp={xp}
-          isGuest={!isSignedIn}
-          onOpenLevel={openLevel}
-          onGuestGate={onGuestGate}
-        />
+        <>
+          <PracticeHero
+            isGuest={!isSignedIn}
+            xp={xp}
+            biomesLive={biomesLive}
+            biomesTotal={BIOMES.length}
+            levelsLive={levelsLive}
+            levelsCleared={progress.levelsCompleted}
+            trialLevelLabel={trialLevel ? `${trialLevel.code} · ${trialLevel.title}` : null}
+            currentLevelLabel={currentLevel ? `${currentLevel.code} · ${currentLevel.title}` : null}
+            onStart={handleHeroStart}
+            onSignIn={onSignIn}
+            onExplore={scrollToPath}
+          />
+          <BiomeMap
+            levels={ordered}
+            levelsLoading={levelsLoading}
+            path={path}
+            progress={progress}
+            xp={xp}
+            isGuest={!isSignedIn}
+            onOpenLevel={openLevel}
+            onGuestGate={onGuestGate}
+            onSignIn={onSignIn}
+          />
+        </>
       )}
     </div>
   );

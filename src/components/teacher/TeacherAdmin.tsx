@@ -24,7 +24,10 @@ import {
   TeacherTab,
 } from '../../types/portal';
 import type { PracticeLevel } from '../../data/practiceLevels';
+import type { BiomeAvailability } from '../../data/biomes';
+import type { StrandId } from '../../data/practiceSyllabus';
 import type { LevelsSyncState } from '../../hooks/usePracticeLevels';
+import type { BiomesSyncState } from '../../hooks/useBiomes';
 import { ClassroomMeetingLink } from './ClassroomMeetingLink';
 import { ContentManager } from './ContentManager';
 import { CoursesManager } from './CoursesManager';
@@ -71,7 +74,11 @@ interface TeacherAdminProps {
   practiceLevels: PracticeLevel[];
   levelsSync: LevelsSyncState;
   onSaveLevel: (level: PracticeLevel) => Promise<{ remote: boolean }>;
-  onDeleteLevel: (level: PracticeLevel) => Promise<void>;
+  onDeleteLevel: (level: PracticeLevel) => Promise<boolean | void>;
+  onMoveLevel: (level: PracticeLevel, direction: -1 | 1) => Promise<boolean>;
+  biomeAvailability: BiomeAvailability;
+  biomesSync: BiomesSyncState;
+  onSetBiomeAvailability: (biomeId: StrandId, available: boolean) => Promise<boolean>;
   onPreviewPractice: (role: PracticePreviewRole) => void;
 }
 
@@ -108,6 +115,10 @@ export const TeacherAdmin: React.FC<TeacherAdminProps> = ({
   levelsSync,
   onSaveLevel,
   onDeleteLevel,
+  onMoveLevel,
+  biomeAvailability,
+  biomesSync,
+  onSetBiomeAvailability,
   onPreviewPractice,
 }) => {
   const [confirmWipe, setConfirmWipe] = useState(false);
@@ -375,6 +386,10 @@ export const TeacherAdmin: React.FC<TeacherAdminProps> = ({
           sync={levelsSync}
           onSaveLevel={onSaveLevel}
           onDeleteLevel={onDeleteLevel}
+          onMoveLevel={onMoveLevel}
+          biomeAvailability={biomeAvailability}
+          biomesSync={biomesSync}
+          onSetBiomeAvailability={onSetBiomeAvailability}
           onPreviewPractice={onPreviewPractice}
           onNotify={onNotify}
         />

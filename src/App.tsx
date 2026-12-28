@@ -19,7 +19,7 @@ import { MyProgressHub } from './components/hub/MyProgressHub';
 import { PracticeHub } from './components/practice/PracticeHub';
 import { usePortalStore } from './hooks/usePortalStore';
 import { usePracticeLevels } from './hooks/usePracticeLevels';
-import { clearStoredPracticeProgress } from './hooks/useLevelProgress';
+import { useBiomes } from './hooks/useBiomes';
 import { PracticePreviewRole, AuthGateIntent, HubTab, Student, StudentPlan, StudentStatus, StudentTab, TeacherTab, TrialStatus, UploadedFileMeta, UserSession } from './types/portal';
 import { StrandId } from './data/practiceSyllabus';
 import { supabase } from './lib/supabase';
@@ -97,7 +97,14 @@ export default function App() {
     sync: levelsSync,
     saveLevel,
     deleteLevel,
+    moveLevel,
   } = usePracticeLevels();
+
+  const {
+    availability: biomeAvailability,
+    sync: biomesSync,
+    setBiomeAvailability,
+  } = useBiomes();
 
   const [session, setSession] = useState<UserSession>(null);
   const [sessionStudentFallback, setSessionStudentFallback] = useState<Student | null>(null);
@@ -197,7 +204,6 @@ export default function App() {
       if (error || !data.session) {
         setSession(null);
         setSessionStudentFallback(null);
-        clearStoredPracticeProgress();
         setAuthLoading(false);
         return;
       }
@@ -211,7 +217,6 @@ export default function App() {
         else {
           setSession(null);
           setSessionStudentFallback(null);
-          clearStoredPracticeProgress();
           setGuestPractice({});
           setPracticePreview(null);
           setAuthLoading(false);
@@ -232,7 +237,6 @@ export default function App() {
     setHubTab('practice');
     setGuestPractice({});
     setPracticePreview(null);
-    clearStoredPracticeProgress();
     notify('Signed out of MathsByAbdullah');
   }, [notify]);
 
@@ -404,7 +408,6 @@ export default function App() {
       setSession(null);
       setSessionStudentFallback(null);
       setGuestPractice({});
-      clearStoredPracticeProgress();
     }
     setAuthMode('teacher');
   }, [session]);
@@ -670,11 +673,13 @@ export default function App() {
                 isSignedIn={false}
                 levels={practiceLevels}
                 levelsLoading={levelsLoading}
+                biomeAvailability={biomeAvailability}
                 summary={null}
                 onGuestAnswer={handleGuestAnswer}
                 onCompleteSet={handleCompleteSet}
                 onSaveGuestProgress={() => openAuthModal('signup', 'save-progress')}
                 onGuestGate={() => openAuthModal('signup', 'continue')}
+                onSignIn={() => openAuthModal('signin', 'general')}
               />
             )}
 
@@ -784,12 +789,14 @@ export default function App() {
               studentId={activeStudent.id}
               levels={practiceLevels}
               levelsLoading={levelsLoading}
+              biomeAvailability={biomeAvailability}
               summary={practiceSummary}
               pointsTotal={activeStudent.points}
               onGuestAnswer={handleGuestAnswer}
               onCompleteSet={handleCompleteSet}
               onSaveGuestProgress={() => openAuthModal('signup', 'save-progress')}
               onGuestGate={() => openAuthModal('signup', 'continue')}
+              onSignIn={() => openAuthModal('signin', 'general')}
             />
           )}
 
@@ -923,11 +930,19 @@ export default function App() {
           previewMode
           levels={practiceLevels}
           levelsLoading={levelsLoading}
+          biomeAvailability={biomeAvailability}
           summary={null}
           pointsTotal={0}
           onGuestAnswer={() => {}}
           onCompleteSet={() => notify('Preview only — student progress is not saved.')}
           onSaveGuestProgress={() => notify('Preview only — students would create an account here.')}
+          onSignIn={() =>
+            notify(
+              previewIsGuest
+                ? 'Guest preview — students see the Sign In dialog here.'
+                : 'Signed-in preview — students are already signed in here.',
+            )
+          }
           onGuestGate={() =>
             notify(
               previewIsGuest
@@ -990,6 +1005,10 @@ export default function App() {
           levelsSync={levelsSync}
           onSaveLevel={saveLevel}
           onDeleteLevel={deleteLevel}
+          onMoveLevel={moveLevel}
+          biomeAvailability={biomeAvailability}
+          biomesSync={biomesSync}
+          onSetBiomeAvailability={setBiomeAvailability}
           onPreviewPractice={setPracticePreview}
         />
       </main>

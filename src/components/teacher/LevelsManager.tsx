@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   CalendarClock,
   CheckCircle2,
   Cloud,
@@ -9,6 +11,8 @@ import {
   FileText,
   HelpCircle,
   Loader2,
+  Lock,
+  LockOpen,
   Pencil,
   Plus,
   Send,
@@ -17,7 +21,8 @@ import {
   Video,
   X,
 } from 'lucide-react';
-import { BIOMES, BIOME_LOOKUP } from '../../data/biomes';
+import { BIOMES, BIOME_LOOKUP, type BiomeAvailability } from '../../data/biomes';
+import type { BiomesSyncState } from '../../hooks/useBiomes';
 import {
   LEVEL_OPTION_COUNT,
   LEVEL_QUESTION_COUNT,
@@ -40,7 +45,11 @@ interface LevelsManagerProps {
   levels: PracticeLevel[];
   sync: LevelsSyncState;
   onSaveLevel: (level: PracticeLevel) => Promise<{ remote: boolean }>;
-  onDeleteLevel: (level: PracticeLevel) => Promise<void>;
+  onDeleteLevel: (level: PracticeLevel) => Promise<boolean | void>;
+  onMoveLevel: (level: PracticeLevel, direction: -1 | 1) => Promise<boolean>;
+  biomeAvailability: BiomeAvailability;
+  biomesSync: BiomesSyncState;
+  onSetBiomeAvailability: (biomeId: StrandId, available: boolean) => Promise<boolean>;
   onPreviewPractice: (role: PracticePreviewRole) => void;
   onNotify: (msg: string, type?: 'success' | 'error') => void;
 }
@@ -253,6 +262,10 @@ export const LevelsManager: React.FC<LevelsManagerProps> = ({
   sync,
   onSaveLevel,
   onDeleteLevel,
+  onMoveLevel,
+  biomeAvailability,
+  biomesSync,
+  onSetBiomeAvailability,
   onPreviewPractice,
   onNotify,
 }) => {
@@ -264,6 +277,8 @@ export const LevelsManager: React.FC<LevelsManagerProps> = ({
   const [previewRole, setPreviewRole] = useState<PracticePreviewRole>('guest');
   const [nextDate, setNextDate] = useState('');
   const [releaseBusy, setReleaseBusy] = useState(false);
+  const [biomeBusy, setBiomeBusy] = useState<StrandId | null>(null);
+  const [movingLevelId, setMovingLevelId] = useState<string | null>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
   const worksheetInputRef = useRef<HTMLInputElement>(null);
 
@@ -365,9 +380,10 @@ export const LevelsManager: React.FC<LevelsManagerProps> = ({
       onNotify(
         saved.remote
           ? `${result.level.code} saved to the practice path`
-          : `${result.level.code} saved on this device — cloud sync is offline right now`,
+          : `${result.level.code} could not be saved to Supabase — check your connection and try again.`,
+        saved.remote ? 'success' : 'error',
       );
-      setDraft(null);
+      if (saved.remote) setDraft(null);
     } finally {
       setSaving(false);
     }
@@ -378,6 +394,31 @@ export const LevelsManager: React.FC<LevelsManagerProps> = ({
     setDeleteTargetId(null);
     if (draft?.id === level.id) setDraft(null);
     onNotify(`${level.code} removed from the practice path`);
+  };
+
+  const handleToggleBiome = async (biomeId: StrandId) => {
+    const biome = BIOME_LOOKUP[biomeId];
+    const next = !(biomeAvailability[biomeId] ?? false);
+    if (!biome) return;
+    setBiomeBusy(biomeId);
+    const ok = await onSetBiomeAvailability(biomeId, next);
+    setBiomeBusy(null);
+    if (!ok) {
+      onNotify(`Could not update ${biome.name}. Check your connection and try again.`, 'error');
+      return;
+    }
+    onNotify(
+      next
+        ? `${biome.name} is now open — students can play it on the path`
+        : `${biome.name} is now blurred and locked for students`,
+    );
+  };
+
+  const handleMoveLevel = async (level: PracticeLevel, direction: -1 | 1) => {
+    setMovingLevelId(level.id);
+    const ok = await onMoveLevel(level, direction);
+    setMovingLevelId(null);
+    if (!ok) onNotify(`Could not reorder ${level.code}. Check your connection and try again.`, 'error');
   };
 
   const handleUpload = async (kind: 'video' | 'worksheet', file: File) => {
@@ -484,7 +525,7 @@ export const LevelsManager: React.FC<LevelsManagerProps> = ({
                 ? 'Synced to Supabase'
                 : sync === 'loading'
                   ? 'Checking cloud sync…'
-                  : 'Saved on this device (cloud sync offline)'}
+                  : 'Supabase unreachable — changes not saved'}
             </span>
           </span>
           <button
@@ -630,15 +671,28 @@ export const LevelsManager: React.FC<LevelsManagerProps> = ({
             >
               Level library
             </h3>
-            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+            <p className="mt-0.5 max-w-3xl text-xs leading-relaxed text-slate-500 dark:text-slate-400">
               {ordered.length} levels across {grouped.length} {grouped.length === 1 ? 'biome' : 'biomes'}. Built-in
-              levels can be edited or removed — changes sync to every student.
+              levels can be edited, reordered or removed — changes sync to Supabase for every student. A biome
+              you keep closed stays on the student path, blurred and locked, instead of disappearing.
             </p>
           </div>
         </div>
 
+        {biomesSync === 'error' && (
+          <p
+            role="status"
+            className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-[11px] font-medium text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300"
+          >
+            Biome availability couldn&apos;t be read from Supabase right now — the switches below may show
+            defaults until the connection returns.
+          </p>
+        )}
+
         {grouped.map(({ biome, levels: biomeLevels }) => {
           const BiomeIcon = biome.icon;
+          const available = biomeAvailability[biome.id] ?? false;
+          const busy = biomeBusy === biome.id;
           return (
             <div
               key={biome.id}
@@ -664,15 +718,52 @@ export const LevelsManager: React.FC<LevelsManagerProps> = ({
                     <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">{biome.name}</p>
                   </div>
                 </div>
-                <span className="text-[11px] font-medium text-slate-500 tabular-nums dark:text-slate-400">
-                  {biomeLevels.filter((level) => isLevelReleased(level)).length}/{biomeLevels.length} live
-                </span>
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="text-[11px] font-medium text-slate-500 tabular-nums dark:text-slate-400">
+                    {biomeLevels.filter((level) => isLevelReleased(level)).length}/{biomeLevels.length} live
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={available}
+                    aria-label={`${biome.name} available to students`}
+                    disabled={busy}
+                    onClick={() => void handleToggleBiome(biome.id)}
+                    className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:opacity-60 ${
+                      available
+                        ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+                        : 'border-slate-300 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300'
+                    }`}
+                  >
+                    {busy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : available ? (
+                      <LockOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    <span>{available ? 'Open to students' : 'Blurred — coming soon'}</span>
+                    <span
+                      aria-hidden="true"
+                      className={`relative h-4 w-7 rounded-full transition-colors ${
+                        available ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all ${
+                          available ? 'left-3.5' : 'left-0.5'
+                        }`}
+                      />
+                    </span>
+                  </button>
+                </div>
               </div>
 
               <ul className="divide-y divide-slate-100 dark:divide-slate-800">
-                {biomeLevels.map((level) => {
+                {biomeLevels.map((level, index) => {
                   const status = statusFor(level);
                   const confirming = deleteTargetId === level.id;
+                  const moving = movingLevelId === level.id;
                   return (
                     <li key={level.id} className="flex flex-wrap items-center gap-3 px-4 py-3 sm:px-5">
                       <span className="inline-flex h-8 min-w-10 items-center justify-center rounded-lg bg-slate-100 px-2 font-mono text-[11px] font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
@@ -723,6 +814,24 @@ export const LevelsManager: React.FC<LevelsManagerProps> = ({
                         <span>{status.label}</span>
                       </span>
                       <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleMoveLevel(level, -1)}
+                          disabled={moving || index === 0}
+                          aria-label={`Move ${level.code} earlier in the queue`}
+                          className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 transition-colors hover:border-indigo-400 hover:text-indigo-700 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400"
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleMoveLevel(level, 1)}
+                          disabled={moving || index === biomeLevels.length - 1}
+                          aria-label={`Move ${level.code} later in the queue`}
+                          className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 transition-colors hover:border-indigo-400 hover:text-indigo-700 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400"
+                        >
+                          <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => openEditLevel(level)}

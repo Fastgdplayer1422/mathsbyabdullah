@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { supabase } from '../lib/supabase';
 import { isLevelReleased, orderLevels, PracticeLevel } from '../data/practiceLevels';
 import { passMarkFor, starsForScore } from '../data/practiceLevelQuestions';
 import { POINTS_PER_CORRECT } from '../utils/practiceProgress';
 
 export const WEEKLY_VIDEO_QUOTA = 2;
 export const WEEKLY_WORKSHEET_QUOTA = 2;
-
-/** Every practice progress key (legacy guest key, per-student keys) starts with this prefix. */
-export const PRACTICE_PROGRESS_KEY_PREFIX = 'mba-practice-progress';
 
 export interface LevelRecord {
   bestCorrect: number;
@@ -23,14 +21,25 @@ interface WeeklyQuota {
   worksheetsUsed: number;
 }
 
-interface StoredState {
+interface ProgressState {
   levels: Record<string, LevelRecord>;
   unlockedVideos: string[];
   unlockedWorksheets: string[];
   quota: WeeklyQuota;
 }
 
+interface ProgressRow {
+  student_id: string;
+  levels: unknown;
+  unlocked_videos: string[] | null;
+  unlocked_worksheets: string[] | null;
+  week_key: string | null;
+  videos_used: number | null;
+  worksheets_used: number | null;
+}
+
 export type UnlockOutcome = 'unlocked' | 'already-unlocked' | 'weekly-limit';
+export type ProgressSyncState = 'guest' | 'loading' | 'cloud' | 'error';
 
 function startOfWeek(date: Date): Date {
   const start = new Date(date.getFullYear(), date.getMonth(), date.getDate());
@@ -46,7 +55,7 @@ function weekKeyFor(date: Date): string {
   return `${start.getFullYear()}-${month}-${day}`;
 }
 
-function emptyState(now = new Date()): StoredState {
+function emptyState(now = new Date()): ProgressState {
   return {
     levels: {},
     unlockedVideos: [],
@@ -55,7 +64,7 @@ function emptyState(now = new Date()): StoredState {
   };
 }
 
-function normalizeWeek(state: StoredState, now = new Date()): StoredState {
+function normalizeWeek(state: ProgressState, now = new Date()): ProgressState {
   const currentKey = weekKeyFor(now);
   if (state.quota.weekKey === currentKey) return state;
   return {
@@ -64,57 +73,44 @@ function normalizeWeek(state: StoredState, now = new Date()): StoredState {
   };
 }
 
-function loadState(storageKey: string | null): StoredState {
-  if (!storageKey || typeof window === 'undefined') return emptyState();
-  try {
-    const raw = window.localStorage.getItem(storageKey);
-    if (!raw) return emptyState();
-    const parsed = JSON.parse(raw) as Partial<StoredState> | null;
-    if (!parsed || typeof parsed !== 'object') return emptyState();
-    const base = emptyState();
-    const quota = parsed.quota && typeof parsed.quota === 'object' ? parsed.quota : base.quota;
-    return normalizeWeek({
-      levels: parsed.levels && typeof parsed.levels === 'object' ? parsed.levels : {},
-      unlockedVideos: Array.isArray(parsed.unlockedVideos) ? parsed.unlockedVideos : [],
-      unlockedWorksheets: Array.isArray(parsed.unlockedWorksheets) ? parsed.unlockedWorksheets : [],
-      quota: {
-        weekKey: typeof quota.weekKey === 'string' ? quota.weekKey : base.quota.weekKey,
-        videosUsed: Number(quota.videosUsed) || 0,
-        worksheetsUsed: Number(quota.worksheetsUsed) || 0,
-      },
-    });
-  } catch {
-    return emptyState();
+function sanitizeLevels(value: unknown): Record<string, LevelRecord> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const result: Record<string, LevelRecord> = {};
+  for (const [levelId, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const record = raw as Partial<LevelRecord>;
+    result[levelId] = {
+      bestCorrect: Number(record.bestCorrect) || 0,
+      bestTotal: Number(record.bestTotal) || 0,
+      stars: Math.min(3, Math.max(0, Number(record.stars) || 0)),
+      completed: Boolean(record.completed),
+      attempts: Number(record.attempts) || 0,
+    };
   }
+  return result;
 }
 
-function persistState(storageKey: string | null, state: StoredState) {
-  if (!storageKey || typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(storageKey, JSON.stringify(state));
-  } catch {
-    // Storage can be unavailable (private mode, quota). Progress stays in memory.
-  }
-}
-
-/** Wipes guest + cached account progress so a signed-out session always restarts at zero. */
-export function clearStoredPracticeProgress() {
-  if (typeof window === 'undefined') return;
-  try {
-    const keys: string[] = [];
-    for (let index = 0; index < window.localStorage.length; index += 1) {
-      const key = window.localStorage.key(index);
-      if (key && key.startsWith(PRACTICE_PROGRESS_KEY_PREFIX)) keys.push(key);
-    }
-    keys.forEach((key) => window.localStorage.removeItem(key));
-  } catch {
-    // Nothing to clear when storage is unavailable.
-  }
+function hydrateState(row: ProgressRow | null, now = new Date()): ProgressState {
+  const base = emptyState(now);
+  if (!row) return base;
+  const sameWeek = row.week_key === base.quota.weekKey;
+  return {
+    levels: sanitizeLevels(row.levels),
+    unlockedVideos: Array.isArray(row.unlocked_videos) ? row.unlocked_videos.filter((id) => typeof id === 'string') : [],
+    unlockedWorksheets: Array.isArray(row.unlocked_worksheets)
+      ? row.unlocked_worksheets.filter((id) => typeof id === 'string')
+      : [],
+    quota: {
+      weekKey: base.quota.weekKey,
+      videosUsed: sameWeek ? Math.max(0, Number(row.videos_used) || 0) : 0,
+      worksheetsUsed: sameWeek ? Math.max(0, Number(row.worksheets_used) || 0) : 0,
+    },
+  };
 }
 
 interface UseLevelProgressOptions {
   levels: PracticeLevel[];
-  /** Only signed-in students keep progress; guests always start from zero. */
+  /** Only signed-in students keep progress in Supabase; guests and previews always start from zero. */
   persist: boolean;
   studentId?: string | null;
 }
@@ -129,20 +125,83 @@ export function useLevelProgress({ levels, persist, studentId }: UseLevelProgres
     return map;
   }, [ordered]);
 
-  const storageKey = persist && studentId ? `${PRACTICE_PROGRESS_KEY_PREFIX}:${studentId}` : null;
-  const [state, setState] = useState<StoredState>(() => loadState(storageKey));
-  const storageKeyRef = useRef(storageKey);
+  const studentKey = persist && studentId ? studentId : null;
+  const studentKeyRef = useRef<string | null>(studentKey);
+  const loadedRef = useRef(false);
+
+  const [state, setState] = useState<ProgressState>(() => emptyState());
+  const [sync, setSync] = useState<ProgressSyncState>(studentKey ? 'loading' : 'guest');
   // Re-evaluated whenever the level queue changes so scheduled releases unlock on their date.
   const now = useMemo(() => new Date(), [ordered]);
 
+  // Load the signed-in student's row; wipe in-memory progress whenever the identity changes.
   useEffect(() => {
-    if (storageKeyRef.current !== storageKey) {
-      storageKeyRef.current = storageKey;
-      setState(loadState(storageKey));
+    studentKeyRef.current = studentKey;
+    loadedRef.current = false;
+    setState(emptyState());
+
+    if (!studentKey) {
+      setSync('guest');
       return;
     }
-    persistState(storageKey, state);
-  }, [storageKey, state]);
+
+    let cancelled = false;
+    setSync('loading');
+    (async () => {
+      try {
+        const { data, error } = await supabase
+          .from('student_progress')
+          .select('*')
+          .eq('student_id', studentKey)
+          .maybeSingle();
+        if (error) throw error;
+        if (cancelled) return;
+        loadedRef.current = true;
+        setState(hydrateState((data as ProgressRow | null) ?? null));
+        setSync('cloud');
+      } catch (error) {
+        if (cancelled) return;
+        console.warn('[useLevelProgress] Unable to load progress from Supabase:', error);
+        setSync('error');
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [studentKey]);
+
+  // Persist every change once the row has loaded, so a failed load can never wipe saved progress.
+  useEffect(() => {
+    if (!studentKey || !loadedRef.current) return;
+    const snapshot = normalizeWeek(state);
+    let cancelled = false;
+    (async () => {
+      try {
+        const { error } = await supabase.from('student_progress').upsert(
+          {
+            student_id: studentKey,
+            levels: snapshot.levels,
+            unlocked_videos: snapshot.unlockedVideos,
+            unlocked_worksheets: snapshot.unlockedWorksheets,
+            week_key: snapshot.quota.weekKey,
+            videos_used: snapshot.quota.videosUsed,
+            worksheets_used: snapshot.quota.worksheetsUsed,
+          },
+          { onConflict: 'student_id' },
+        );
+        if (error) throw error;
+        if (!cancelled && studentKeyRef.current === studentKey) setSync('cloud');
+      } catch (error) {
+        if (cancelled) return;
+        console.warn('[useLevelProgress] Unable to save progress to Supabase:', error);
+        if (studentKeyRef.current === studentKey) setSync('error');
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [state, studentKey]);
 
   const current = useMemo(() => normalizeWeek(state), [state]);
 
@@ -305,6 +364,7 @@ export function useLevelProgress({ levels, persist, studentId }: UseLevelProgres
     levelsCompleted,
     totalLevels: ordered.length,
     localXp,
+    sync,
     isCompleted,
     levelRecord,
     isLevelUnlocked,
