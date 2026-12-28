@@ -58,6 +58,7 @@ const PROFILE_SELECT_COLUMNS = 'id,role,status,full_name,first_name,last_name,us
 
 interface ProfileRow {
   id?: string | null;
+  role?: string | null;
   status?: string | null;
   full_name?: string | null;
   first_name?: string | null;
@@ -103,6 +104,37 @@ function buildStudentFromProfile(
     plan: normalizePlan(profile.plan),
     trialStatus: normalizeTrialStatus(profile.trial_status),
   };
+}
+
+const TEACHER_EMAIL = 'aa6993248@gmail.com';
+
+/** Exact Supabase error text so sign-in failures are surfaced instead of swallowed. */
+function describeSupabaseError(error: unknown): string {
+  if (!error) return 'Unknown Supabase error';
+  if (typeof error === 'string') return error;
+  const record = error as { message?: unknown; details?: unknown; code?: unknown; status?: unknown };
+  const message = typeof record.message === 'string' && record.message ? record.message : 'Unknown Supabase error';
+  const details = typeof record.details === 'string' && record.details ? record.details : '';
+  const meta = [
+    record.code ? `code ${String(record.code)}` : '',
+    typeof record.status === 'number' ? `HTTP ${record.status}` : '',
+  ].filter(Boolean).join(', ');
+  return [message, details, meta].filter(Boolean).join(' · ');
+}
+
+type AuthUserLike = { id: string; email?: string | null; user_metadata?: Record<string, unknown> | null };
+
+/** Keeps a signed-in user on the portal when public.profiles cannot be read. */
+function buildFallbackStudentFromAuthUser(user: AuthUserLike): Student {
+  const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
+  const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value : null);
+  return buildStudentFromProfile({}, {
+    id: user.id,
+    email: user.email,
+    fullName: text(meta.full_name),
+    gradeLevel: text(meta.grade_level),
+    requestNote: text(meta.request_note),
+  });
 }
 
 export default function App() {
@@ -199,20 +231,40 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [toastMessage]);
 
-  const loadAuthenticatedRole = useCallback(async (userId: string, email?: string | null) => {
-    const userEmail = email?.trim().toLowerCase();
-    if (userEmail === 'aa6993248@gmail.com') {
+  const loadAuthenticatedRole = useCallback(async (user: AuthUserLike) => {
+    const userId = user.id;
+    const userEmail = user.email?.trim().toLowerCase();
+    if (userEmail === TEACHER_EMAIL) {
       setSession({ role: 'teacher' });
       return;
     }
 
-    const { data: profile } = await selectWithOptionalColumns(
-      'profiles',
-      PROFILE_SELECT_COLUMNS,
-      (projection) => supabase.from('profiles').select(projection).eq('id', userId).maybeSingle(),
-    );
+    let profile: ProfileRow | null = null;
+    let profileError: unknown = null;
+    try {
+      const result = await selectWithOptionalColumns(
+        'profiles',
+        PROFILE_SELECT_COLUMNS,
+        (projection) => supabase.from('profiles').select(projection).eq('id', userId).maybeSingle(),
+      );
+      profile = (result.data as ProfileRow | null) ?? null;
+      profileError = result.error ?? null;
+    } catch (thrown) {
+      profileError = thrown;
+    }
 
-    const isTeacher = userEmail === 'aa6993248@gmail.com' || profile?.role?.trim().toLowerCase() === 'teacher';
+    if (profileError) {
+      console.error('[auth] Could not load public.profiles while restoring the session', profileError);
+      const message = `A session was restored, but your profile could not be loaded: ${describeSupabaseError(profileError)}`;
+      notify(message, 'error');
+      // Keep the active session on the portal instead of bouncing back to the login screen.
+      const fallbackRecord = buildFallbackStudentFromAuthUser(user);
+      setSessionStudentFallback(fallbackRecord);
+      setSession({ role: 'student', studentId: fallbackRecord.id });
+      return;
+    }
+
+    const isTeacher = profile?.role?.trim().toLowerCase() === 'teacher';
     if (isTeacher) {
       setSession({ role: 'teacher' });
       return;
@@ -239,7 +291,7 @@ export default function App() {
     const studentRecord = buildStudentFromProfile(profile as ProfileRow, { id: userId, email: userEmail });
     setSessionStudentFallback(studentRecord);
     setSession({ role: 'student', studentId: studentRecord.id });
-  }, []);
+  }, [notify]);
 
   useEffect(() => {
     let active = true;
@@ -252,14 +304,19 @@ export default function App() {
         setAuthLoading(false);
         return;
       }
-      await loadAuthenticatedRole(data.session.user.id, data.session.user.email);
+      try {
+        await loadAuthenticatedRole(data.session.user);
+      } catch (thrown) {
+        console.error('[auth] Session restore failed', thrown);
+        notify(`Your session could not be restored: ${describeSupabaseError(thrown)}`, 'error');
+      }
       if (active) setAuthLoading(false);
     };
     const { data: authListener } = supabase.auth.onAuthStateChange((event, authSession) => {
       if (event === 'PASSWORD_RECOVERY') setPasswordRecovery(true);
       window.setTimeout(() => {
         if (!active) return;
-        if (authSession) void loadAuthenticatedRole(authSession.user.id, authSession.user.email).finally(() => setAuthLoading(false));
+        if (authSession) void loadAuthenticatedRole(authSession.user).finally(() => setAuthLoading(false));
         else {
           setSession(null);
           setSessionStudentFallback(null);
@@ -286,33 +343,71 @@ export default function App() {
     notify('Signed out of MathsByAbdullah');
   }, [notify]);
 
-  const authenticate = useCallback(async (email: string, password: string, expectedRole: 'student' | 'teacher') => {
+  const authenticate = useCallback(async (email: string, password: string, expectedRole: 'student' | 'teacher'): Promise<{ error?: string }> => {
     const normalizedEmail = email.trim().toLowerCase();
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email: normalizedEmail,
-      password,
-    });
+    const fail = (message: string) => {
+      console.error('[auth] Sign-in failed', { expectedRole, message });
+      notify(message, 'error');
+      return { error: message };
+    };
+
+    let signInResult;
+    try {
+      signInResult = await supabase.auth.signInWithPassword({
+        email: normalizedEmail,
+        password,
+      });
+    } catch (thrown) {
+      return fail(`Sign-in request failed: ${describeSupabaseError(thrown)}`);
+    }
+
+    const { data, error } = signInResult;
     if (error || !data.user) {
-      if (error && import.meta.env.DEV) {
-        console.error('[auth] Supabase sign-in failed', { code: error.code, status: error.status });
+      const detail = describeSupabaseError(error);
+      const rawMessage = error?.message || '';
+      if (error?.code === 'invalid_credentials' || error?.code === 'user_not_found' || /invalid login credentials/i.test(rawMessage)) {
+        return fail(`Invalid email or password. (Supabase: ${detail})`);
       }
-      if (error?.code === 'invalid_credentials' || error?.code === 'user_not_found' || /invalid login credentials/i.test(error?.message || '')) {
-        return { error: 'Invalid email or password.' };
+      if (error?.code === 'email_not_confirmed' || /email not confirmed/i.test(rawMessage)) {
+        return fail(`Please confirm your email address before signing in. (Supabase: ${detail})`);
       }
-      if (/email not confirmed/i.test(error?.message || '')) {
-        return { error: 'Please confirm your email address before signing in.' };
-      }
-      return { error: error?.message || 'Unable to sign in. Please try again.' };
+      return fail(`Sign-in failed: ${detail}`);
     }
 
     const userEmail = data.user.email?.trim().toLowerCase();
-    const { data: profile } = await selectWithOptionalColumns(
-      'profiles',
-      PROFILE_SELECT_COLUMNS,
-      (projection) => supabase.from('profiles').select(projection).eq('id', data.user.id).maybeSingle(),
-    );
 
-    const isTeacher = userEmail === 'aa6993248@gmail.com' || profile?.role?.trim().toLowerCase() === 'teacher';
+    let profile: ProfileRow | null = null;
+    let profileError: unknown = null;
+    try {
+      const result = await selectWithOptionalColumns(
+        'profiles',
+        PROFILE_SELECT_COLUMNS,
+        (projection) => supabase.from('profiles').select(projection).eq('id', data.user.id).maybeSingle(),
+      );
+      profile = (result.data as ProfileRow | null) ?? null;
+      profileError = result.error ?? null;
+    } catch (thrown) {
+      profileError = thrown;
+    }
+
+    if (profileError) {
+      console.error('[auth] Could not load public.profiles after sign-in', profileError);
+      const message = `Signed in, but your profile could not be loaded: ${describeSupabaseError(profileError)}`;
+      notify(message, 'error');
+      if (expectedRole === 'teacher' && userEmail === TEACHER_EMAIL) {
+        setSession({ role: 'teacher' });
+        setAuthLoading(false);
+        return {};
+      }
+      // Keep the Supabase session active on the portal rather than signing the user out.
+      const fallbackRecord = buildFallbackStudentFromAuthUser(data.user);
+      setSessionStudentFallback(fallbackRecord);
+      setSession({ role: 'student', studentId: fallbackRecord.id });
+      setAuthLoading(false);
+      return { error: message };
+    }
+
+    const isTeacher = userEmail === TEACHER_EMAIL || profile?.role?.trim().toLowerCase() === 'teacher';
 
     if (expectedRole === 'teacher') {
       if (isTeacher) {
