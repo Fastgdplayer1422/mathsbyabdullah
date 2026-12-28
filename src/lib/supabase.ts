@@ -11,6 +11,16 @@ const supabaseKey = env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseKey);
 
+/** Host of the active Supabase project, safe to log (never includes the key). */
+export const supabaseHost = (() => {
+  if (!supabaseUrl) return 'not-configured';
+  try {
+    return new URL(supabaseUrl).host;
+  } catch {
+    return 'invalid-url';
+  }
+})();
+
 const clientUrl = supabaseUrl || 'https://not-configured.supabase.co';
 const clientKey = supabaseKey || 'supabase-not-configured';
 

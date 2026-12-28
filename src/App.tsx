@@ -24,7 +24,7 @@ import { usePracticeLevels } from './hooks/usePracticeLevels';
 import { useBiomes } from './hooks/useBiomes';
 import { PracticePreviewRole, AuthGateIntent, HubTab, Student, StudentPlan, StudentStatus, StudentTab, TeacherTab, TrialStatus, UploadedFileMeta, UserSession, VerificationStatus } from './types/portal';
 import { StrandId } from './data/practiceSyllabus';
-import { supabase } from './lib/supabase';
+import { supabase, supabaseHost } from './lib/supabase';
 import { selectWithOptionalColumns } from './lib/supabase-schema';
 import { getLiveAccess, normalizePlan, normalizeTrialStatus, normalizeVerificationStatus, StudentProfileDetailsInput, WORKSHEET_COMPLETION_POINTS } from './lib/studentProfile';
 import { normalizeExternalUrl } from './utils/formatters';
@@ -346,7 +346,7 @@ export default function App() {
   const authenticate = useCallback(async (email: string, password: string, expectedRole: 'student' | 'teacher'): Promise<{ error?: string }> => {
     const normalizedEmail = email.trim().toLowerCase();
     const fail = (message: string) => {
-      console.error('[auth] Sign-in failed', { expectedRole, message });
+      console.error('[auth] Sign-in failed', { expectedRole, supabaseHost, message });
       notify(message, 'error');
       return { error: message };
     };
@@ -391,7 +391,7 @@ export default function App() {
     }
 
     if (profileError) {
-      console.error('[auth] Could not load public.profiles after sign-in', profileError);
+      console.error('[auth] Could not load public.profiles after sign-in', { supabaseHost, error: profileError });
       const message = `Signed in, but your profile could not be loaded: ${describeSupabaseError(profileError)}`;
       notify(message, 'error');
       if (expectedRole === 'teacher' && userEmail === TEACHER_EMAIL) {
