@@ -4,7 +4,7 @@ type QueryBuilder = (columns: string) => PromiseLike<{ data: any; error: any }>;
 type WriteBuilder = (payload: WritePayload) => PromiseLike<WriteResult>;
 
 const optionalColumns: Record<string, ReadonlySet<string>> = {
-  profiles: new Set(['full_name', 'email', 'grade_level', 'notes', 'request_note', 'created_at', 'points', 'plan', 'trial_status']),
+  profiles: new Set(['full_name', 'first_name', 'last_name', 'username', 'email', 'grade_level', 'notes', 'request_note', 'created_at', 'points', 'plan', 'trial_status', 'verification_status']),
   courses: new Set(['description', 'schedule_cadence', 'classes_per_week', 'weekly_slots']),
   materials: new Set(['meta_info', 'url', 'storage_path', 'file_name', 'file_size', 'file_type', 'file_url']),
   submissions: new Set([

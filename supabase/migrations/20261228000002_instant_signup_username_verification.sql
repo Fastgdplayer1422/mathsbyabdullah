@@ -94,6 +94,27 @@ begin
 end;
 $$;
 
+-- 3b. Pre-sign-up username availability check (safe for signed-out visitors) --
+
+create or replace function public.is_username_available(candidate text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select case
+    when candidate is null or candidate = '' then false
+    when candidate <> lower(candidate) then false
+    when length(candidate) not between 3 and 24 then false
+    when candidate !~ '^[a-z0-9][a-z0-9_.]*[a-z0-9]$' then false
+    when position('..' in candidate) > 0 then false
+    else not exists (select 1 from public.profiles p where p.username = candidate)
+  end;
+$$;
+
+grant execute on function public.is_username_available(text) to anon, authenticated;
+
 -- 4. Row level security: students manage their own profile, teachers manage all
 
 drop policy if exists profiles_insert_student_self on public.profiles;

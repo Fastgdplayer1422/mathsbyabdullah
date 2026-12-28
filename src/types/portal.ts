@@ -14,6 +14,7 @@ export type TeacherTab =
   | 'levels-manager';
 
 export type StudentStatus = 'pending' | 'approved' | 'rejected';
+export type VerificationStatus = 'unverified' | 'pending' | 'verified';
 /** Teacher-side preview of the practice path as a visitor, a free student or a full student. */
 export type PracticePreviewRole = 'guest' | 'free' | 'signed-in';
 export type StudentPlan = 'free' | 'paid';
@@ -34,8 +35,12 @@ export interface UploadedFileMeta {
 export interface Student {
   id: string;
   name: string;
+  firstName?: string;
+  lastName?: string;
+  username?: string;
   email: string;
   status: StudentStatus;
+  verificationStatus: VerificationStatus;
   gradeLevel: string; // e.g., "Year 11 / IGCSE", "AS Level", "Grade 10"
   notes?: string;
   requestNote?: string; // Note from student during registration
